@@ -519,11 +519,15 @@ def cmd_plan(cfg: ClusterConfig, args: argparse.Namespace) -> int:
         '{"actions": [{"label": "short label", "cmd": "shell command"}]}. '
         "Include 2 to 4 likely next actions."
     )
+    history = str(getattr(args, "history", "")).strip() or "(none)"
+    output_tail = str(getattr(args, "output_tail", "")).strip() or "(none)"
     prompt = (
         f"cwd: {args.cwd}\n"
         f"last_cmd: {args.last_cmd}\n"
         f"exit_code: {args.exit_code}\n"
         f"git_status: {args.git_status}\n"
+        f"history:\n{history}\n"
+        f"last_output_tail:\n{output_tail}\n"
         f"last_digest:\n{digest}"
     )
     try:
@@ -650,6 +654,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--last-cmd", default="")
         p.add_argument("--exit-code", type=int, default=0)
         p.add_argument("--git-status", default="")
+        p.add_argument("--history", default="")
+        p.add_argument("--output-tail", default="")
     sub.choices["tui"].add_argument(
         "--force-tui",
         action="store_true",

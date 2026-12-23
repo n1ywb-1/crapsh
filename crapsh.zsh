@@ -9,6 +9,8 @@ typeset -g CRAPSH_STATE_DIR="${CRAPSH_STATE_DIR:-/tmp/crapsh}"
 typeset -g _CRAPSH_LAST_CMD=""
 typeset -g _CRAPSH_LAST_EXIT=0
 typeset -g _CRAPSH_STDERR_FILE=""
+typeset -g _CRAPSH_OUTPUT_FILE=""
+typeset -g _CRAPSH_STDOUT_FD_SAVED=0
 typeset -g _CRAPSH_STDERR_FD_SAVED=0
 
 mkdir -p "$CRAPSH_STATE_DIR"
@@ -57,10 +59,13 @@ _crapsh_should_capture() {
 _crapsh_preexec() {
   _CRAPSH_LAST_CMD="$1"
   _CRAPSH_STDERR_FILE=""
+  _CRAPSH_OUTPUT_FILE=""
   if _crapsh_should_capture "$1"; then
-    _CRAPSH_STDERR_FILE="${CRAPSH_STATE_DIR}/stderr.$$"
+    _CRAPSH_OUTPUT_FILE="${CRAPSH_STATE_DIR}/output.$$"
+    _CRAPSH_STDERR_FILE="${_CRAPSH_OUTPUT_FILE}"
+    exec {_CRAPSH_STDOUT_FD_SAVED}>&1
     exec {_CRAPSH_STDERR_FD_SAVED}>&2
-    exec 2> >(tee "$_CRAPSH_STDERR_FILE" >&2)
+    exec > >(tee "$_CRAPSH_OUTPUT_FILE" >&${_CRAPSH_STDOUT_FD_SAVED}) 2>&1
   fi
 }
 
@@ -72,6 +77,11 @@ _crapsh_precmd() {
     exec 2>&${_CRAPSH_STDERR_FD_SAVED}
     exec {_CRAPSH_STDERR_FD_SAVED}>&-
     _CRAPSH_STDERR_FD_SAVED=0
+  fi
+  if (( _CRAPSH_STDOUT_FD_SAVED > 0 )); then
+    exec 1>&${_CRAPSH_STDOUT_FD_SAVED}
+    exec {_CRAPSH_STDOUT_FD_SAVED}>&-
+    _CRAPSH_STDOUT_FD_SAVED=0
   fi
 
   [[ -z "$_CRAPSH_LAST_CMD" ]] && return 0
@@ -110,12 +120,20 @@ sf() {
 _crapsh_tui_widget() {
   local git_st=""
   git_st="$(git status -s 2>/dev/null | head -n 10)"
+  local history_text=""
+  history_text="$(fc -ln -10 2>/dev/null)"
+  local output_tail=""
+  if [[ -n "$_CRAPSH_OUTPUT_FILE" && -s "$_CRAPSH_OUTPUT_FILE" ]]; then
+    output_tail="$(tail -n 40 "$_CRAPSH_OUTPUT_FILE" 2>/dev/null)"
+  fi
   local chosen
   chosen="$(python3 "$CRAPSH_PY" tui \
     --cwd "$PWD" \
     --last-cmd "$_CRAPSH_LAST_CMD" \
     --exit-code "$_CRAPSH_LAST_EXIT" \
     --git-status "$git_st" \
+    --history "$history_text" \
+    --output-tail "$output_tail" \
     --force-tui)"
   if [[ -n "$chosen" ]]; then
     BUFFER="$chosen"

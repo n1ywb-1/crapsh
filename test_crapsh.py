@@ -307,6 +307,53 @@ class TestCrapshUnit(unittest.TestCase):
             [{"label": "Run tests", "cmd": "pytest -q"}],
         )
 
+    def test_plan_prompt_includes_history_and_output_tail(self) -> None:
+        cfg = crapsh.load_config()
+        args = argparse.Namespace(
+            cwd="/tmp",
+            last_cmd="make",
+            exit_code=2,
+            git_status="M file.py",
+            history="git status\nmake",
+            output_tail="compile error\nline 42",
+        )
+        captured: dict[str, str] = {}
+
+        def fake_generate(
+            unused_cfg: crapsh.ClusterConfig,
+            unused_tier: int,
+            prompt: str,
+            unused_system: str,
+            json_mode: bool = False,
+        ) -> tuple[str, str]:
+            del unused_cfg, unused_tier, unused_system, json_mode
+            captured["prompt"] = prompt
+            return (
+                json.dumps(
+                    {
+                        "actions": [
+                            {"label": "Run tests", "cmd": "pytest -q"},
+                        ]
+                    }
+                ),
+                "lemur",
+            )
+
+        with mock.patch.object(
+            crapsh,
+            "generate_with_fallback",
+            side_effect=fake_generate,
+        ):
+            rc = crapsh.cmd_plan(cfg, args)
+
+        self.assertEqual(rc, 0)
+        self.assertIn("history:\ngit status\nmake", captured["prompt"])
+        self.assertIn(
+            "last_output_tail:\ncompile error\nline 42",
+            captured["prompt"],
+        )
+        self.assertIn("exit_code: 2", captured["prompt"])
+
     def test_tui_forces_menu_when_stdin_is_not_tty(self) -> None:
         cfg = crapsh.load_config()
         args = argparse.Namespace(
@@ -386,6 +433,33 @@ class TestCrapshUnit(unittest.TestCase):
                 ):
                     rc = crapsh.cmd_summarize(cfg, args)
         self.assertEqual(rc, 1)
+
+    def test_zsh_captures_combined_last_output(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        if not zsh_file.exists():
+            self.skipTest("crapsh.zsh has not been created")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            code = (
+                f'source "{zsh_file}"\n'
+                f'export CRAPSH_STATE_DIR="{tmp}"\n'
+                '_crapsh_preexec "printf test"\n'
+                'printf "stdout line\\n"\n'
+                'printf "stderr line\\n" >&2\n'
+                'sleep 0.1\n'
+                '_crapsh_precmd\n'
+                'if [[ -n "$_CRAPSH_OUTPUT_FILE" && -f "$_CRAPSH_OUTPUT_FILE" ]]; then\n'
+                '  cat -- "$_CRAPSH_OUTPUT_FILE"\n'
+                'fi\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("stdout line", proc.stdout)
+        self.assertIn("stderr line", proc.stdout)
 
     def test_zsh_stderr_restoration_creates_no_fd_files(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

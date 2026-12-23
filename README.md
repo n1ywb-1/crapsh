@@ -210,8 +210,12 @@ plugin.
 ### `Ctrl+G` next-action planner
 
 Press `Ctrl+G` at the Zsh prompt. crapsh includes the current directory,
-last command, last exit status, concise Git status, and the latest saved
-digest.
+last command, last exit status, concise Git status, up to the last 10 shell
+history entries, up to 40 lines of the last command's combined stdout/stderr,
+and the latest saved digest.
+
+The output tail is collected only for commands that are not in the denylist.
+The history includes shell commands recorded by Zsh.
 
 If `fzf` is installed, `Ctrl+G` opens an `fzf` picker. Otherwise it prints a
 numbered terminal menu.
@@ -352,6 +356,7 @@ Files include:
 - `last.log`: combined output from the latest `sf` command;
 - `last.digest`: latest summarization or no-threshold log digest;
 - `rr_index`: next Tier 3 round-robin position;
+- `output.$$`: combined stdout/stderr tail for the latest capturable command;
 - `stderr.$$`: stderr captured for a shell command, where `$$` is the shell PID.
 
 State files are local process evidence, not a durable audit log.
