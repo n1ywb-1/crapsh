@@ -408,6 +408,24 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(artifacts, [])
 
+    def test_zsh_ctrl_space_completion_binding(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        if not zsh_file.exists():
+            self.skipTest("crapsh.zsh has not been created")
+
+        proc = subprocess.run(
+            [
+                "zsh",
+                "-f",
+                "-c",
+                f'source "{zsh_file}"; bindkey "^ "',
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("_crapsh_complete_widget", proc.stdout)
+
     def test_zsh_denylist_includes_privileged_commands(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         if not zsh_file.exists():

@@ -124,7 +124,7 @@ _crapsh_tui_widget() {
   zle reset-prompt
 }
 
-# ZLE widget: Alt+Tab asks Tier 3 to complete the current buffer
+# ZLE widget: Ctrl+Space asks Tier 3 to complete the current buffer
 _crapsh_complete_widget() {
   [[ -z "$BUFFER" ]] && return 0
   local completed
@@ -148,4 +148,4 @@ add-zsh-hook preexec _crapsh_preexec
 zle -N _crapsh_tui_widget
 zle -N _crapsh_complete_widget
 bindkey '^G' _crapsh_tui_widget
-bindkey '^[^I' _crapsh_complete_widget
+bindkey '^ ' _crapsh_complete_widget

@@ -205,10 +205,11 @@ numbered terminal menu.
 
 Selecting an action inserts the command into the Zsh buffer for review.
 
-### `Alt+Tab` command completion
+### `Ctrl+Space` command completion
 
-Type a partial command and press `Alt+Tab`. Terminal key handling varies; if
-the terminal intercepts `Alt+Tab`, use the CLI completion command instead.
+Type a partial command and press `Ctrl+Space`. Some terminal emulators may
+need a key-mapping setting for `Ctrl+Space`; if it is intercepted, use the CLI
+completion command instead.
 
 The completion feature uses Tier 3 and replaces the Zsh buffer with the first
 completed command line.
@@ -400,7 +401,7 @@ Confirm Zsh supports ZLE and that `zle -N` does not produce errors:
 ```sh
 source /home/jeff/crapsh/crapsh.zsh
 bindkey '^G'
-bindkey '^[^I'
+bindkey '^ '
 ```
 
 If `fzf` is absent, the planner automatically uses its numbered fallback menu.
