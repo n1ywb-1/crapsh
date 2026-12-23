@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Unit and mock-cluster integration tests for crapsh."""
+
+from __future__ import annotations
+
+import argparse
+import http.server
+import io
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+import crapsh
+
+
+class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
+    """Deterministic fake Ollama /api/generate endpoint."""
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        if self.path == "/v1/chat/completions":
+            payload = json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "git status",
+                            }
+                        }
+                    ]
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
+        prompt = body.get("prompt", "")
+        fmt = body.get("format", "")
+
+        if fmt == "json" and "Failed command:" in prompt:
+            reply = json.dumps({"cmd": "git status", "reason": "typo in subcommand"})
+        elif fmt == "json" and "last_cmd:" in prompt:
+            reply = json.dumps({"actions": [{"label": "Run tests", "cmd": "pytest -q"}]})
+        elif "Complete the partial" in body.get("system", ""):
+            reply = "git status -sb"
+        else:
+            reply = "PASS: 0 errors"
+
+        payload = json.dumps({"response": reply}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+class MockOpenAIHandler(http.server.BaseHTTPRequestHandler):
+    """Deterministic fake OpenAI-compatible /v1/chat/completions server."""
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        json.loads(self.rfile.read(length).decode("utf-8"))
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        payload = json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "git status",
+                        }
+                    }
+                ]
+            }
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def start_mock_server() -> tuple[http.server.ThreadingHTTPServer, str]:
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockOllamaHandler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return srv, f"http://127.0.0.1:{port}"
+
+
+class TestCrapshUnit(unittest.TestCase):
+    def test_openai_chat_compatible_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            server, url = start_mock_server()
+            try:
+                node = crapsh.Node(
+                    name="lemur",
+                    url=url,
+                    model="qwen4-swift-iq4-xs",
+                    timeout=5.0,
+                    api_mode="openai",
+                )
+                result = crapsh.call_ollama(
+                    node,
+                    "Complete: git st",
+                    "Return ONLY the command.",
+                )
+            finally:
+                server.shutdown()
+                server.server_close()
+        self.assertEqual(result, "git status")
+
+    def test_auto_api_falls_back_to_openai(self) -> None:
+        srv = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            MockOpenAIHandler,
+        )
+        port = srv.server_address[1]
+        url = f"http://127.0.0.1:{port}"
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            node = crapsh.Node(
+                name="lemur",
+                url=url,
+                model="qwen4-swift-iq4-xs",
+                timeout=5.0,
+                api_mode="auto",
+            )
+            result = crapsh.call_ollama(
+                node,
+                "Complete: git st",
+                "Return ONLY the command.",
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(result, "git status")
+
+    def test_is_destructive(self) -> None:
+        destructive_commands = (
+            "rm -rf /tmp/foo",
+            "rm -fr /tmp/foo",
+            "git reset --hard HEAD~1",
+            "git clean -fd",
+            "git clean -fdx",
+            "find /tmp -delete",
+            "find /tmp -depth -delete",
+            "chmod -R 600 /tmp/foo",
+            "dd if=/dev/zero of=/dev/sda",
+            "mkfs.ext4 /dev/sda1",
+            "DROP TABLE users;",
+        )
+        for command in destructive_commands:
+            with self.subTest(command=command):
+                self.assertTrue(crapsh.is_destructive(command))
+
+        safe_commands = (
+            "ls -la",
+            "git status",
+            "find /tmp -maxdepth 1 -type f",
+            "rm foo.txt",
+        )
+        for command in safe_commands:
+            with self.subTest(command=command):
+                self.assertFalse(crapsh.is_destructive(command))
+
+    def test_chunk_lines(self) -> None:
+        lines = [f"line {i}" for i in range(170)]
+        chunks = crapsh.chunk_lines(lines, chunk_size=80)
+        self.assertEqual(len(chunks), 3)
+
+    def test_parse_json_object_strips_fences(self) -> None:
+        raw = '```json\n{"cmd": "ls", "reason": "ok"}\n```'
+        self.assertEqual(crapsh.parse_json_object(raw)["cmd"], "ls")
+
+    def test_round_robin_advances(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(crapsh, "STATE_DIR", pathlib.Path(tmp)):
+                with mock.patch.object(crapsh, "RR_FILE", pathlib.Path(tmp) / "rr_index"):
+                    self.assertEqual(crapsh.pick_tier3_index(2), 0)
+                    self.assertEqual(crapsh.pick_tier3_index(2), 1)
+                    self.assertEqual(crapsh.pick_tier3_index(2), 0)
+
+    def test_agent_complete_failure_is_json(self) -> None:
+        cfg = crapsh.load_config()
+        args = argparse.Namespace(cwd="/tmp", buffer="git st")
+        with mock.patch.dict(os.environ, {"AI_SH_MODE": "agent"}):
+            with mock.patch.object(
+                crapsh,
+                "generate_with_fallback",
+                side_effect=RuntimeError("all nodes failed"),
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_complete(cfg, args)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(rc, 1)
+        self.assertEqual(data["cmd"], "git st")
+        self.assertEqual(data["node"], "none")
+        self.assertIn("all nodes failed", data["reason"])
+
+    def test_agent_plan_failure_is_json(self) -> None:
+        cfg = crapsh.load_config()
+        args = argparse.Namespace(
+            cwd="/tmp",
+            last_cmd="make",
+            exit_code=2,
+            git_status="",
+        )
+        with mock.patch.dict(os.environ, {"AI_SH_MODE": "agent"}):
+            with mock.patch.object(
+                crapsh,
+                "generate_with_fallback",
+                side_effect=RuntimeError("all nodes failed"),
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_plan(cfg, args)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(rc, 1)
+        self.assertEqual(data["node"], "none")
+        self.assertEqual(data["actions"], [])
+        self.assertIn("all nodes failed", data["reason"])
+
+    def test_malformed_plan_actions_are_filtered(self) -> None:
+        cfg = crapsh.load_config()
+        args = argparse.Namespace(
+            cwd="/tmp",
+            last_cmd="make",
+            exit_code=2,
+            git_status="",
+        )
+        response = json.dumps(
+            {
+                "actions": [
+                    "bad action",
+                    {"label": "Missing command", "cmd": ""},
+                    {"label": "Run tests", "cmd": "pytest -q"},
+                ]
+            }
+        )
+        with mock.patch.object(
+            crapsh,
+            "generate_with_fallback",
+            return_value=(response, "lemur"),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = crapsh.cmd_plan(cfg, args)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            data["actions"],
+            [{"label": "Run tests", "cmd": "pytest -q"}],
+        )
+
+    def test_interactive_complete_failure_keeps_partial(self) -> None:
+        cfg = crapsh.load_config()
+        args = argparse.Namespace(cwd="/tmp", buffer="git st")
+        with mock.patch.dict(os.environ, {"AI_SH_MODE": "interactive"}):
+            with mock.patch.object(
+                crapsh,
+                "generate_with_fallback",
+                side_effect=RuntimeError("all nodes failed"),
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_complete(cfg, args)
+        self.assertEqual(rc, 1)
+        self.assertEqual(buf.getvalue().strip(), "git st")
+
+    def test_summarize_without_tier3_does_not_crash(self) -> None:
+        cfg = crapsh.ClusterConfig(
+            tier1=(crapsh.Node("lemur", "http://127.0.0.1:1", "unused", 1.0),),
+            tier2=(crapsh.Node("ollama2", "http://127.0.0.1:1", "unused", 1.0),),
+            tier3=(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            log = pathlib.Path(tmp) / "build.log"
+            log.write_text("line\n" * 101, encoding="utf-8")
+            args = argparse.Namespace(log_file=str(log), threshold=100)
+            with mock.patch.object(crapsh, "STATE_DIR", pathlib.Path(tmp)):
+                with mock.patch.object(
+                    crapsh,
+                    "LAST_DIGEST",
+                    pathlib.Path(tmp) / "last.digest",
+                ):
+                    rc = crapsh.cmd_summarize(cfg, args)
+        self.assertEqual(rc, 1)
+
+    def test_zsh_denylist_includes_privileged_commands(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        if not zsh_file.exists():
+            self.skipTest("crapsh.zsh has not been created")
+
+        denied = (
+            "sudo ls",
+            "doas ls",
+            "su root",
+            "mount /dev/sda1 /mnt",
+            "apt-get update",
+            "systemctl restart ssh",
+            "docker ps",
+            "kubectl get pods",
+            "ssh host.example",
+            "python3 script.py",
+        )
+        allowed = ("git status", "make -j8", "ls -la")
+
+        for command in denied:
+            proc = subprocess.run(
+                [
+                    "zsh",
+                    "-f",
+                    "-c",
+                    f'source "{zsh_file}"; _crapsh_should_capture "{command}"',
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1, command)
+        for command in allowed:
+            proc = subprocess.run(
+                [
+                    "zsh",
+                    "-f",
+                    "-c",
+                    f'source "{zsh_file}"; _crapsh_should_capture "{command}"',
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, command)
+
+
+class TestCrapshIntegration(unittest.TestCase):
+    def setUp(self) -> None:
+        self.srv, self.url = start_mock_server()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.orig_env = dict(os.environ)
+        os.environ["CRAPSH_STATE_DIR"] = self.tmp.name
+        os.environ["CRAPSH_T1_URL"] = self.url
+        os.environ["CRAPSH_T2_URL"] = self.url
+        crapsh.STATE_DIR = pathlib.Path(self.tmp.name)
+        crapsh.RR_FILE = crapsh.STATE_DIR / "rr_index"
+        crapsh.LAST_DIGEST = crapsh.STATE_DIR / "last.digest"
+
+    def tearDown(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.tmp.cleanup()
+        os.environ.clear()
+        os.environ.update(self.orig_env)
+
+    def test_fix_command(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = crapsh.main(["fix", "--cmd", "git stauts", "--exit-code", "1"])
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["cmd"], "git status")
+        self.assertFalse(data["destructive"])
+
+    def test_complete_command(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = crapsh.main(["complete", "--cwd", "/tmp", "--buffer", "git st"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(buf.getvalue().strip(), "git status -sb")
+
+    def test_summarize_map_reduce(self) -> None:
+        log = pathlib.Path(self.tmp.name) / "build.log"
+        log.write_text(
+            "\n".join(f"compiling file_{i}.c" for i in range(150)),
+            encoding="utf-8",
+        )
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = crapsh.main(
+                [
+                    "summarize",
+                    "--log-file",
+                    str(log),
+                    "--threshold",
+                    "100",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("crapsh firewall", buf.getvalue())
+        self.assertIn("PASS: 0 errors", buf.getvalue())
+
+    def test_plan_command(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = crapsh.main(
+                [
+                    "plan",
+                    "--cwd",
+                    "/tmp",
+                    "--last-cmd",
+                    "make",
+                    "--exit-code",
+                    "0",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["actions"][0]["cmd"], "pytest -q")
+
+    def test_zsh_plugin_syntax(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        if zsh_file.exists():
+            proc = subprocess.run(
+                ["zsh", "-n", str(zsh_file)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
