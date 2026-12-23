@@ -109,6 +109,11 @@ def start_mock_server() -> tuple[http.server.ThreadingHTTPServer, str]:
 
 
 class TestCrapshUnit(unittest.TestCase):
+    def test_user_zshrc_loads_crapsh_plugin(self) -> None:
+        zshrc = pathlib.Path.home() / ".zshrc"
+        text = zshrc.read_text(encoding="utf-8")
+        self.assertIn("source /home/jeff/crapsh/crapsh.zsh", text)
+
     def test_launcher_defaults_use_local_servers(self) -> None:
         env = start_crapsh.build_environment({})
         self.assertEqual(
@@ -407,6 +412,27 @@ class TestCrapshUnit(unittest.TestCase):
             ]
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(artifacts, [])
+
+    def test_fresh_zsh_registers_crapsh_key_chords(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        code = (
+            f'source "/home/jeff/.zshrc"\n'
+            f'source "{zsh_file}"\n'
+            'print -r -- "$_CRAPSH_LOADED"\n'
+            'bindkey "^G"\n'
+            'bindkey "^Xg"\n'
+            'bindkey "^Xc"\n'
+            'bindkey "^[[Z"\n'
+        )
+        proc = subprocess.run(
+            ["zsh", "-f", "-c", code],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("1\n"))
+        self.assertIn("_crapsh_tui_widget", proc.stdout)
+        self.assertIn("_crapsh_complete_widget", proc.stdout)
 
     def test_zsh_shift_tab_completion_binding(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

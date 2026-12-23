@@ -645,6 +645,10 @@ bindkey -M main '^[[Z' _crapsh_complete_widget
 bindkey -M emacs '^[[Z' _crapsh_complete_widget
 bindkey -M viins '^[[Z' _crapsh_complete_widget
 bindkey -M vicmd '^[[Z' _crapsh_complete_widget
+bindkey -M main '^Xg' _crapsh_tui_widget
+bindkey -M main '^Xc' _crapsh_complete_widget
+bindkey -M emacs '^Xg' _crapsh_tui_widget
+bindkey -M emacs '^Xc' _crapsh_complete_widget
 ```
 
 ### **3\.** test\_crapsh.py

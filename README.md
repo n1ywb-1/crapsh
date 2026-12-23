@@ -146,6 +146,19 @@ Available variables:
 To load crapsh automatically, put the configuration and source line in
 `~/.zshrc` before the shell prompt is initialized.
 
+The live `/home/jeff/.zshrc` now loads the plugin automatically. Reload an
+existing shell once with:
+
+```sh
+source ~/.zshrc
+```
+
+Or restart Zsh:
+
+```sh
+exec zsh
+```
+
 ## 5. Interactive features
 
 ### Automatic failed-command suggestions
@@ -213,6 +226,11 @@ the CLI completion command instead.
 
 The plugin binds the back-tab sequence in emacs, vi-insert, vi-command, and
 main keymaps.
+
+Reliable fallback key chords are:
+
+- `Ctrl+X`, then `G`: open the next-action menu
+- `Ctrl+X`, then `C`: complete the current command
 
 The completion feature uses Tier 3 and replaces the Zsh buffer with the first
 completed command line.
