@@ -127,6 +127,7 @@ _crapsh_tui_widget() {
 # ZLE widget: Ctrl+Space asks Tier 3 to complete the current buffer
 _crapsh_complete_widget() {
   [[ -z "$BUFFER" ]] && return 0
+  zle -R "crapsh: completing..."
   local completed
   completed="$(python3 "$CRAPSH_PY" complete --cwd "$PWD" --buffer "$BUFFER" 2>/dev/null)"
   if [[ -n "$completed" ]]; then
@@ -150,6 +151,8 @@ zle -N _crapsh_complete_widget
 bindkey '^G' _crapsh_tui_widget
 bindkey '^ ' _crapsh_complete_widget
 bindkey '^@' _crapsh_complete_widget
+bindkey -M main '^ ' _crapsh_complete_widget
+bindkey -M main '^@' _crapsh_complete_widget
 bindkey -M emacs '^ ' _crapsh_complete_widget
 bindkey -M emacs '^@' _crapsh_complete_widget
 bindkey -M viins '^ ' _crapsh_complete_widget

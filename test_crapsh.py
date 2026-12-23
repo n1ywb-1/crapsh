@@ -413,6 +413,10 @@ class TestCrapshUnit(unittest.TestCase):
         if not zsh_file.exists():
             self.skipTest("crapsh.zsh has not been created")
 
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn('zle -R "crapsh: completing..."', source_text)
+        self.assertIn('bindkey -M main', source_text)
+
         for sequence in ("^ ", "^@"):
             proc = subprocess.run(
                 [
