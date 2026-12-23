@@ -205,14 +205,14 @@ numbered terminal menu.
 
 Selecting an action inserts the command into the Zsh buffer for review.
 
-### `Ctrl+Space` command completion
+### `Shift+Tab` command completion
 
-Type a partial command and press `Ctrl+Space`. Some terminal emulators may
-need a key-mapping setting for `Ctrl+Space`; if it is intercepted, use the CLI
-completion command instead.
+Type a partial command and press `Shift+Tab`. The terminal should send Zsh
+the back-tab sequence `ESC [ Z`. If it is intercepted or not recognized, use
+the CLI completion command instead.
 
-The plugin binds both common Zsh representations (`^ ` and `^@`) for emacs,
-vi-insert, and vi-command keymaps.
+The plugin binds the back-tab sequence in emacs, vi-insert, vi-command, and
+main keymaps.
 
 The completion feature uses Tier 3 and replaces the Zsh buffer with the first
 completed command line.
@@ -404,7 +404,7 @@ Confirm Zsh supports ZLE and that `zle -N` does not produce errors:
 ```sh
 source /home/jeff/crapsh/crapsh.zsh
 bindkey '^G'
-bindkey '^ '
+bindkey '^[[Z'
 ```
 
 If `fzf` is absent, the planner automatically uses its numbered fallback menu.

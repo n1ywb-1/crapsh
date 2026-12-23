@@ -616,7 +616,7 @@ _crapsh_tui_widget() {
   zle reset-prompt
 }
 
-# ZLE widget: Ctrl+Space asks Tier 3 to complete the current buffer
+# ZLE widget: Shift-Tab asks Tier 3 to complete the current buffer
 _crapsh_complete_widget() {
   [[ -z "$BUFFER" ]] && return 0
   local completed
@@ -640,16 +640,11 @@ add-zsh-hook preexec _crapsh_preexec
 zle -N _crapsh_tui_widget
 zle -N _crapsh_complete_widget
 bindkey '^G' _crapsh_tui_widget
-bindkey '^ ' _crapsh_complete_widget
-bindkey '^@' _crapsh_complete_widget
-bindkey -M main '^ ' _crapsh_complete_widget
-bindkey -M main '^@' _crapsh_complete_widget
-bindkey -M emacs '^ ' _crapsh_complete_widget
-bindkey -M emacs '^@' _crapsh_complete_widget
-bindkey -M viins '^ ' _crapsh_complete_widget
-bindkey -M viins '^@' _crapsh_complete_widget
-bindkey -M vicmd '^ ' _crapsh_complete_widget
-bindkey -M vicmd '^@' _crapsh_complete_widget
+bindkey '^[[Z' _crapsh_complete_widget
+bindkey -M main '^[[Z' _crapsh_complete_widget
+bindkey -M emacs '^[[Z' _crapsh_complete_widget
+bindkey -M viins '^[[Z' _crapsh_complete_widget
+bindkey -M vicmd '^[[Z' _crapsh_complete_widget
 ```
 
 ### **3\.** test\_crapsh.py
@@ -813,5 +808,5 @@ if __name__ == "__main__":
 2. Read [README.md](README.md) for installation, configuration, and feature usage.
 3. Run `python3 -m unittest -v test_crapsh.py` to confirm all tests pass against the mock cluster.  
 4. Add `source /home/jeff/crapsh/crapsh.zsh` to `~/.zshrc` and open a new terminal (set `CRAPSH_T1_URL` / `CRAPSH_T1_API` / `CRAPSH_T2_URL` / `CRAPSH_T2_API` if your hostnames or ports differ).  
-5. Use `sf make` for noisy builds, `Ctrl+G` for the Tier 1 next-action TUI, and `Ctrl+Space` for Tier 3 command completion.
+5. Use `sf make` for noisy builds, `Ctrl+G` for the Tier 1 next-action TUI, and `Shift+Tab` for Tier 3 command completion.
 6. Or launch Zsh with the verified local environment using `python3 /home/jeff/crapsh/start_crapsh.py`.
