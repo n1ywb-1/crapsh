@@ -9,7 +9,9 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -299,6 +301,52 @@ class TestCrapshUnit(unittest.TestCase):
             data["actions"],
             [{"label": "Run tests", "cmd": "pytest -q"}],
         )
+
+    def test_tui_forces_menu_when_stdin_is_not_tty(self) -> None:
+        cfg = crapsh.load_config()
+        args = argparse.Namespace(
+            cwd="/tmp",
+            last_cmd="make",
+            exit_code=2,
+            git_status="",
+            force_tui=True,
+        )
+        fake_stdin = mock.Mock()
+        fake_stdin.isatty.return_value = False
+        response = json.dumps(
+            {
+                "actions": [
+                    {"label": "Run tests", "cmd": "pytest -q"},
+                ]
+            }
+        )
+        fzf_result = subprocess.CompletedProcess(
+            args=["fzf"],
+            returncode=0,
+            stdout="Run tests :: pytest -q",
+        )
+        with mock.patch.dict(os.environ, {"AI_SH_MODE": "interactive"}):
+            with mock.patch.object(sys, "stdin", fake_stdin):
+                with mock.patch.object(
+                    shutil,
+                    "which",
+                    return_value="/usr/bin/fzf",
+                ):
+                    with mock.patch.object(
+                        subprocess,
+                        "run",
+                        return_value=fzf_result,
+                    ):
+                        with mock.patch.object(
+                            crapsh,
+                            "generate_with_fallback",
+                            return_value=(response, "lemur"),
+                        ):
+                            buf = io.StringIO()
+                            with redirect_stdout(buf):
+                                rc = crapsh.cmd_tui(cfg, args)
+        self.assertEqual(rc, 0)
+        self.assertEqual(buf.getvalue().strip(), "pytest -q")
 
     def test_interactive_complete_failure_keeps_partial(self) -> None:
         cfg = crapsh.load_config()

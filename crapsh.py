@@ -553,7 +553,12 @@ def cmd_plan(cfg: ClusterConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_tui(cfg: ClusterConfig, args: argparse.Namespace) -> int:
-    if agent_mode() or not sys.stdin.isatty():
+    if agent_mode():
+        return cmd_plan(cfg, args)
+    if (
+        not getattr(args, "force_tui", False)
+        and not sys.stdin.isatty()
+    ):
         return cmd_plan(cfg, args)
 
     ns = argparse.Namespace(**vars(args))
@@ -599,10 +604,21 @@ def cmd_tui(cfg: ClusterConfig, args: argparse.Namespace) -> int:
             print(chosen.split("::", 1)[1].strip())
         return 0
 
-    for idx, line in enumerate(lines, start=1):
-        print(f"[{idx}] {line}", file=sys.stderr)
-    print("Select number (Enter to cancel): ", end="", file=sys.stderr, flush=True)
-    choice = sys.stdin.readline().strip()
+    try:
+        tty = open("/dev/tty", "r+", encoding="utf-8")
+    except OSError as exc:
+        print(f"[crapsh] No controlling terminal: {exc}", file=sys.stderr)
+        return 1
+    with tty:
+        for idx, line in enumerate(lines, start=1):
+            print(f"[{idx}] {line}", file=tty)
+        print(
+            "Select number (Enter to cancel): ",
+            end="",
+            file=tty,
+            flush=True,
+        )
+        choice = tty.readline().strip()
     if choice.isdigit():
         num = int(choice) - 1
         if 0 <= num < len(lines) and "::" in lines[num]:
@@ -634,6 +650,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--last-cmd", default="")
         p.add_argument("--exit-code", type=int, default=0)
         p.add_argument("--git-status", default="")
+    sub.choices["tui"].add_argument(
+        "--force-tui",
+        action="store_true",
+        help="open the menu even when stdin is not a TTY",
+    )
 
     return parser
 

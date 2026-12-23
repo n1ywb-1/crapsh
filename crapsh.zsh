@@ -115,7 +115,8 @@ _crapsh_tui_widget() {
     --cwd "$PWD" \
     --last-cmd "$_CRAPSH_LAST_CMD" \
     --exit-code "$_CRAPSH_LAST_EXIT" \
-    --git-status "$git_st")"
+    --git-status "$git_st" \
+    --force-tui)"
   if [[ -n "$chosen" ]]; then
     BUFFER="$chosen"
     CURSOR=${#BUFFER}
