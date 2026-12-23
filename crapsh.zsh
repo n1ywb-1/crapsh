@@ -69,7 +69,8 @@ _crapsh_precmd() {
   _CRAPSH_LAST_EXIT=$exit_code
 
   if (( _CRAPSH_STDERR_FD_SAVED > 0 )); then
-    exec 2>&${_CRAPSH_STDERR_FD_SAVED}-
+    exec 2>&${_CRAPSH_STDERR_FD_SAVED}
+    exec {_CRAPSH_STDERR_FD_SAVED}>&-
     _CRAPSH_STDERR_FD_SAVED=0
   fi
 

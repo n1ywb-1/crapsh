@@ -306,6 +306,32 @@ class TestCrapshUnit(unittest.TestCase):
                     rc = crapsh.cmd_summarize(cfg, args)
         self.assertEqual(rc, 1)
 
+    def test_zsh_stderr_restoration_creates_no_fd_files(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        if not zsh_file.exists():
+            self.skipTest("crapsh.zsh has not been created")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            code = (
+                f'cd -- "{tmp}"\n'
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                '_crapsh_preexec "git status"\n'
+                '_crapsh_precmd\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            artifacts = [
+                path.name
+                for path in pathlib.Path(tmp).iterdir()
+                if path.name[-1:] == "-"
+            ]
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(artifacts, [])
+
     def test_zsh_denylist_includes_privileged_commands(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         if not zsh_file.exists():
