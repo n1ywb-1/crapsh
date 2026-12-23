@@ -72,6 +72,35 @@ For a login shell:
 zsh -l
 ```
 
+## 3.1. Launch with the local environment
+
+From `/home/jeff/crapsh`, the typed launcher starts Zsh with the verified
+Lemur and Ollama2 environment variables:
+
+```sh
+python3 /home/jeff/crapsh/start_crapsh.py
+```
+
+Print the effective environment and temporary Zsh startup content without
+launching Zsh:
+
+```sh
+python3 /home/jeff/crapsh/start_crapsh.py --dry-run
+```
+
+The launcher reads `/home/jeff/crapsh/start_crapsh.ini` and supports repeatable
+additional INI files:
+
+```sh
+python3 /home/jeff/crapsh/start_crapsh.py \
+  --config /path/to/override.ini
+```
+
+Use `--no-user-zshrc` to skip sourcing `/home/jeff/.zshrc`. Standard
+environment and CLI overrides include `CRAPSH_T1_URL`, `CRAPSH_T1_MODEL`,
+`CRAPSH_T2_URL`, `CRAPSH_T2_MODEL`, `--t1-url`, `--t1-model`, `--t2-url`,
+and `--t2-model`.
+
 ## 4. Configure cluster access
 
 Set variables before sourcing the plugin:

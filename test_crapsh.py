@@ -17,6 +17,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 import crapsh
+import start_crapsh
 
 
 class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
@@ -106,6 +107,33 @@ def start_mock_server() -> tuple[http.server.ThreadingHTTPServer, str]:
 
 
 class TestCrapshUnit(unittest.TestCase):
+    def test_launcher_defaults_use_local_servers(self) -> None:
+        env = start_crapsh.build_environment({})
+        self.assertEqual(
+            env["CRAPSH_T1_URL"],
+            "http://127.0.0.1:8080",
+        )
+        self.assertEqual(
+            env["CRAPSH_T1_MODEL"],
+            "qwen4-swift-iq4-xs",
+        )
+        self.assertEqual(
+            env["CRAPSH_T2_URL"],
+            "http://192.168.2.102:8080",
+        )
+        self.assertEqual(env["CRAPSH_T1_API"], "openai")
+        self.assertEqual(env["CRAPSH_T2_API"], "openai")
+        self.assertNotIn("CRAPSH_T3A_URL", env)
+        self.assertNotIn("CRAPSH_T3B_URL", env)
+
+    def test_launcher_dry_run_has_no_shell_side_effect(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = start_crapsh.main(["--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertIn("CRAPSH_T1_URL=", buf.getvalue())
+        self.assertIn("source /home/jeff/crapsh/crapsh.zsh", buf.getvalue())
+
     def test_openai_chat_compatible_endpoint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             server, url = start_mock_server()

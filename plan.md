@@ -26,6 +26,8 @@ The implementation is present in `crapsh.py`, `crapsh.zsh`, and
 crapsh/
 ├── crapsh.py          # Typed-Python cluster router, firewall, TUI & CLI
 ├── crapsh.zsh         # Thin Zsh plugin (preexec/precmd, Ctrl+G, sf wrapper)
+├── start_crapsh.py    # Typed-Python Zsh launcher with local environment defaults
+├── start_crapsh.ini   # Default launcher configuration
 └── test_crapsh.py     # Unit + mock-cluster integration test suite
 ```
 
@@ -802,4 +804,5 @@ if __name__ == "__main__":
 2. Read [README.md](README.md) for installation, configuration, and feature usage.
 3. Run `python3 -m unittest -v test_crapsh.py` to confirm all tests pass against the mock cluster.  
 4. Add `source /home/jeff/crapsh/crapsh.zsh` to `~/.zshrc` and open a new terminal (set `CRAPSH_T1_URL` / `CRAPSH_T1_API` / `CRAPSH_T2_URL` / `CRAPSH_T2_API` if your hostnames or ports differ).  
-5. Use `sf make` for noisy builds, `Ctrl+G` for the Tier 1 next-action TUI, and `Alt+Tab` for Tier 3 command completion.  
+5. Use `sf make` for noisy builds, `Ctrl+G` for the Tier 1 next-action TUI, and `Alt+Tab` for Tier 3 command completion.
+6. Or launch Zsh with the verified local environment using `python3 /home/jeff/crapsh/start_crapsh.py`.
