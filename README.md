@@ -211,6 +211,9 @@ Type a partial command and press `Ctrl+Space`. Some terminal emulators may
 need a key-mapping setting for `Ctrl+Space`; if it is intercepted, use the CLI
 completion command instead.
 
+The plugin binds both common Zsh representations (`^ ` and `^@`) for emacs,
+vi-insert, and vi-command keymaps.
+
 The completion feature uses Tier 3 and replaces the Zsh buffer with the first
 completed command line.
 

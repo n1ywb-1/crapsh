@@ -149,3 +149,10 @@ zle -N _crapsh_tui_widget
 zle -N _crapsh_complete_widget
 bindkey '^G' _crapsh_tui_widget
 bindkey '^ ' _crapsh_complete_widget
+bindkey '^@' _crapsh_complete_widget
+bindkey -M emacs '^ ' _crapsh_complete_widget
+bindkey -M emacs '^@' _crapsh_complete_widget
+bindkey -M viins '^ ' _crapsh_complete_widget
+bindkey -M viins '^@' _crapsh_complete_widget
+bindkey -M vicmd '^ ' _crapsh_complete_widget
+bindkey -M vicmd '^@' _crapsh_complete_widget
