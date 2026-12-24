@@ -636,13 +636,15 @@ class TestCrapshUnit(unittest.TestCase):
             cache = pathlib.Path(tmp) / "context.cache"
             cache.write_text("ctx=256/32768\n", encoding="utf-8")
             code = (
-                "PROMPT='user cwd\n% '\n"
+                "theme_precmd() { PROMPT='user cwd\n% '; }\n"
+                "precmd_functions=(theme_precmd)\n"
+                "PROMPT='initial prompt'\n"
                 "RPROMPT='existing'\n"
                 f'source "{zsh_file}"\n'
                 '_crapsh_context_refresh() { :; }\n'
                 f'CRAPSH_STATE_DIR="{tmp}"\n'
                 f'_CRAPSH_CONTEXT_CACHE="{cache}"\n'
-                '_crapsh_context_precmd\n'
+                'for hook in "${precmd_functions[@]}"; do "$hook"; done\n'
                 'printf "PROMPT=%q\\nRPROMPT=%q\\n" "$PROMPT" "$RPROMPT"\n'
             )
             proc = subprocess.run(
@@ -651,9 +653,13 @@ class TestCrapshUnit(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn(
-            "PROMPT=user\\ cwd\\ %F\\{cyan\\}ctx=256/32768%f",
-            proc.stdout,
+        self.assertIn("999C", proc.stdout)
+        self.assertIn("[13D", proc.stdout)
+        self.assertIn("ctx=256/32768", proc.stdout)
+        self.assertIn("[0G", proc.stdout)
+        self.assertLess(
+            proc.stdout.index("ctx=256/32768"),
+            proc.stdout.index("$'\\n'"),
         )
         self.assertIn("RPROMPT=existing", proc.stdout)
 

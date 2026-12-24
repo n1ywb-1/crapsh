@@ -385,7 +385,8 @@ _crapsh_complete_widget() {
 }
 
 # Prompt context gauge
-typeset -g _CRAPSH_PROMPT="${PROMPT:-}"
+typeset -g _CRAPSH_PROMPT_BASE="${PROMPT:-}"
+typeset -g _CRAPSH_PROMPT_RENDERED=""
 typeset -g _CRAPSH_RPROMPT="${RPROMPT:-}"
 typeset -g _CRAPSH_CONTEXT_CACHE="${CRAPSH_STATE_DIR}/context.cache"
 
@@ -410,8 +411,11 @@ _crapsh_context_precmd() {
   case "${CRAPSH_CONTEXT_GAUGE:-1}" in
     1|true|yes|on) ;;
     *)
-      PROMPT=$_CRAPSH_PROMPT
+      if [[ "$PROMPT" == "$_CRAPSH_PROMPT_RENDERED" ]]; then
+        PROMPT=$_CRAPSH_PROMPT_BASE
+      fi
       RPROMPT=$_CRAPSH_RPROMPT
+      _CRAPSH_PROMPT_RENDERED=""
       return 0
       ;;
   esac
@@ -420,20 +424,29 @@ _crapsh_context_precmd() {
   if [[ -s "$_CRAPSH_CONTEXT_CACHE" ]]; then
     gauge="$(tail -n 1 "$_CRAPSH_CONTEXT_CACHE" 2>/dev/null)"
   fi
-  local first_line="${_CRAPSH_PROMPT%%$'\n'*}"
-  local remainder="${_CRAPSH_PROMPT#"$first_line"}"
-  if [[ -n "$_CRAPSH_PROMPT" ]]; then
-    PROMPT="${first_line} %F{cyan}${gauge}%f${remainder}"
+  local base_prompt="$PROMPT"
+  if [[ "$PROMPT" == "$_CRAPSH_PROMPT_RENDERED" ]]; then
+    base_prompt=$_CRAPSH_PROMPT_BASE
+  fi
+  _CRAPSH_PROMPT_BASE="$base_prompt"
+
+  local first_line="${base_prompt%%$'\n'*}"
+  local remainder="${base_prompt#"$first_line"}"
+  local move_right=$'\033[999C\033['"${#gauge}"$'D'
+  local carriage_return=$'\033[0G'
+  if [[ -n "$base_prompt" ]]; then
+    PROMPT="${first_line}%{${move_right}%}%F{cyan}${gauge}%f%{${carriage_return}%}${remainder}"
   else
     PROMPT="%F{cyan}${gauge}%f "
   fi
+  _CRAPSH_PROMPT_RENDERED="$PROMPT"
   RPROMPT=$_CRAPSH_RPROMPT
   _crapsh_context_refresh
 }
 
 # Prepend _crapsh_precmd so $? is captured before prompt themes run
 precmd_functions=(_crapsh_precmd ${precmd_functions:#_crapsh_precmd})
-precmd_functions=(_crapsh_context_precmd ${precmd_functions:#_crapsh_context_precmd})
+precmd_functions=(${precmd_functions:#_crapsh_context_precmd} _crapsh_context_precmd)
 add-zsh-hook preexec _crapsh_preexec
 
 zle -N _crapsh_tui_widget
