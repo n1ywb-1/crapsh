@@ -810,6 +810,24 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("for index, text in ipairs(previous)", script)
         self.assertIn('"--script-context"', script)
         self.assertIn("build_script_context", script)
+        self.assertIn("nvim_win_is_valid", script)
+        self.assertIn("VimLeavePre", script)
+        self.assertIn("spinner_timer:stop()", script)
+        self.assertIn("mouse_capture_timer:stop()", script)
+
+    def test_plan_nvim_waits_for_line_exit_and_cancels_line_jobs(self) -> None:
+        script = pathlib.Path(__file__).with_name(
+            "plan_nvim.lua"
+        ).read_text(encoding="utf-8")
+        self.assertIn("CursorMoved", script)
+        self.assertIn("CursorMovedI", script)
+        self.assertIn("invalidate_line", script)
+        self.assertIn("remove_queued_line", script)
+        self.assertIn("cancel_active_line", script)
+        self.assertIn("leave_line", script)
+        self.assertIn("submitted_revision", script)
+        self.assertIn("submitted_revision[index] = -1", script)
+        self.assertNotIn("for index, text in ipairs(previous) do\n  enqueue(", script)
 
     def test_plan_neovim_uses_click_only_mouse_reporting(self) -> None:
         script = pathlib.Path(__file__).with_name(
@@ -873,7 +891,7 @@ class TestCrapshUnit(unittest.TestCase):
             state_dir = pathlib.Path(tmp)
             _, files = planui.create_session(
                 state_dir,
-                ["# inspect files", "list files"],
+                ["# inspect files"],
             )
             fake_client = state_dir / "fake_plan_client.py"
             fake_client.write_text(
@@ -910,7 +928,7 @@ class TestCrapshUnit(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(
                 files.command.read_text(encoding="utf-8").strip(),
-                "# inspect files\nls -la",
+                "# inspect files",
             )
 
     def test_plan_nvim_sanitizes_mouse_protocol_at_startup(self) -> None:
@@ -968,7 +986,9 @@ class TestCrapshUnit(unittest.TestCase):
         nvim = shutil.which("nvim")
         if nvim is None:
             self.skipTest("Neovim is unavailable")
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(
+            ignore_cleanup_errors=True,
+        ) as tmp:
             state_dir = pathlib.Path(tmp)
             capture_file = state_dir / "mouse-state.txt"
             environment = os.environ.copy()
@@ -990,6 +1010,7 @@ class TestCrapshUnit(unittest.TestCase):
                 stdout=slave,
                 stderr=slave,
                 env=environment,
+                start_new_session=True,
             )
             os.close(slave)
             try:
@@ -1007,7 +1028,10 @@ class TestCrapshUnit(unittest.TestCase):
                 )
             finally:
                 if proc.poll() is None:
-                    proc.terminate()
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
                     proc.wait(timeout=5)
                 os.close(master)
             state = capture_file.read_text(encoding="utf-8")

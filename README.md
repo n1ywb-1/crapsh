@@ -195,8 +195,11 @@ trailing natural-language lines with any current translated commands. The
 current line is kept separate, so surrounding steps can remain coherent
 without sending an unbounded script to the model.
 
-Stale translations are ignored when a line changes again. No command is
-executed while translating or editing.
+Editing a line immediately cancels its queued or running translation and
+invalidates the old command. The new revision is queued only after the cursor
+moves off that line. If the line is changed again before moving away, the
+old revision is discarded and no duplicate job is queued. Stale translations
+are ignored. No command is executed while translating or editing.
 
 - `Ctrl+S`: save the translated script to a path
 - `F2`: review and approve execution
@@ -207,9 +210,17 @@ available. Planner mouse input is enabled, with startup terminal capability
 setup that prevents raw SGR mouse sequences from entering the buffers. The
 two panes remain vertically split and rebalance on resize; shortcut help stays
 visible in the natural-language pane title.
+Pressing `:q`, `Leader-pc`, or closing the Neovim session cancels timers and
+active translation jobs before the window handles are closed, so no callback
+loops or invalid-window redraws follow exit.
+Pressing `:q` or `<leader>pc` cancels timers and active inference jobs before
+Neovim closes, preventing delayed redraws or callback loops after exit.
 The crapsh plugin preserves Zsh's `smkx`/`rmkx` application-cursor handshake,
 which is required for Mint Terminal and xterm-style arrow/mouse sequences to be
 decoded instead of printed.
+Mouse reporting is click-only: Neovim keeps normal click support, but all-motion
+and drag tracking are disabled. Pressed-state and drag events are not written
+into the natural-language buffer.
 
 The interactive `plan`, `ask`, and `model` commands bypass crapsh output
 capture entirely. This keeps Neovim/fzf attached to the real terminal and

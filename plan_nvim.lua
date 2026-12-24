@@ -62,6 +62,14 @@ for _, entry in ipairs({
 end
 
 local function layout_planner()
+  if exiting then
+    return
+  end
+  if not vim.api.nvim_win_is_valid(natural_win)
+    or not vim.api.nvim_win_is_valid(command_win)
+  then
+    return
+  end
   local natural_pos = vim.api.nvim_win_get_position(natural_win)
   local command_pos = vim.api.nvim_win_get_position(command_win)
   local horizontal = natural_pos[1] ~= command_pos[1]
@@ -72,7 +80,13 @@ local function layout_planner()
   end
   vim.cmd("wincmd =")
   vim.schedule(function()
-    vim.cmd("redraw")
+    if
+      not exiting
+      and vim.api.nvim_win_is_valid(natural_win)
+      and vim.api.nvim_win_is_valid(command_win)
+    then
+      vim.cmd("redraw")
+    end
   end)
 end
 
@@ -83,12 +97,18 @@ layout_planner()
 
 local previous = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
 local revisions = {}
+local submitted_revision = {}
 local translated = {}
 local queue = {}
 local active = false
+local active_task = nil
+local active_job = nil
+local exiting = false
+local debounce = nil
+local spinner_timer = nil
+local mouse_capture_timer = nil
 local frame = 1
 local spinner = { "-", "\\", "|", "/" }
-local debounce = nil
 local MAX_CONTEXT_BEFORE = 5
 local MAX_CONTEXT_AFTER = 5
 local planner_help = "Ctrl-S save | F2 run | Leader-pc cancel"
@@ -126,6 +146,29 @@ if mouse_capture_path and mouse_capture_path ~= "" then
     callback = write_mouse_capture,
   })
 end
+
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  once = true,
+  callback = function()
+    exiting = true
+    if debounce then
+      debounce:stop()
+      debounce:close()
+      debounce = nil
+    end
+    if spinner_timer then
+      spinner_timer:stop()
+      spinner_timer:close()
+    end
+    if mouse_capture_timer then
+      mouse_capture_timer:stop()
+      mouse_capture_timer:close()
+    end
+    if active_job and active_job > 0 then
+      vim.fn.jobstop(active_job)
+    end
+  end,
+})
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
   once = true,
@@ -201,6 +244,14 @@ local function set_command(index, command)
 end
 
 local function update_status()
+  if exiting then
+    return
+  end
+  if not vim.api.nvim_win_is_valid(natural_win)
+    or not vim.api.nvim_win_is_valid(command_win)
+  then
+    return
+  end
   local current = "Shell translation "
   if active or #queue > 0 then
     current = current
@@ -226,6 +277,7 @@ process_next = function()
 
   local task = table.remove(queue, 1)
   active = true
+  active_task = task
   update_status()
   local stdout = {}
   local stderr = {}
@@ -249,10 +301,19 @@ process_next = function()
       stderr = data or {}
     end,
     on_exit = function(_, code)
+      if exiting then
+        return
+      end
+      if active_task ~= task then
+        return
+      end
       active = false
+      active_task = nil
+      active_job = nil
       local current = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
       if
         revisions[task.index] == task.revision
+        and submitted_revision[task.index] == task.revision
         and current[task.index] == task.text
       then
         local command = stdout[1] or ""
@@ -268,8 +329,11 @@ process_next = function()
       process_next()
     end,
   })
+  active_job = job
   if job <= 0 then
     active = false
+    active_task = nil
+    active_job = nil
     translated[task.index] = false
     set_command(task.index, "# translation failed to start")
     vim.notify("Could not start crapsh planline.", vim.log.levels.ERROR)
@@ -277,7 +341,59 @@ process_next = function()
   end
 end
 
-local function enqueue(index, text)
+local function remove_queued_line(index)
+  local kept = {}
+  for _, task in ipairs(queue) do
+    if task.index ~= index then
+      kept[#kept + 1] = task
+    end
+  end
+  queue = kept
+end
+
+local function cancel_active_line(index)
+  if active_task and active_task.index == index then
+    if active_job and active_job > 0 then
+      vim.fn.jobstop(active_job)
+    end
+    active = false
+    active_task = nil
+    active_job = nil
+  end
+end
+
+local function invalidate_line(index)
+  local text = vim.api.nvim_buf_get_lines(
+    natural_buf,
+    index - 1,
+    index,
+    false
+  )[1] or ""
+  revisions[index] = (revisions[index] or 0) + 1
+  submitted_revision[index] = -1
+  remove_queued_line(index)
+  cancel_active_line(index)
+  if text:match("^%s*$") then
+    translated[index] = true
+    set_command(index, "")
+  elseif is_comment(text) then
+    translated[index] = true
+    set_command(index, text)
+  else
+    translated[index] = false
+    set_command(index, "")
+  end
+  update_status()
+  process_next()
+end
+
+local function leave_line(index)
+  local text = vim.api.nvim_buf_get_lines(
+    natural_buf,
+    index - 1,
+    index,
+    false
+  )[1] or ""
   if text:match("^%s*$") then
     translated[index] = true
     set_command(index, "")
@@ -285,12 +401,14 @@ local function enqueue(index, text)
   end
   if is_comment(text) then
     translated[index] = true
-    revisions[index] = (revisions[index] or 0) + 1
     set_command(index, text)
     return
   end
+  if submitted_revision[index] == revisions[index] then
+    return
+  end
   translated[index] = false
-  revisions[index] = (revisions[index] or 0) + 1
+  submitted_revision[index] = revisions[index]
   table.insert(queue, {
     index = index,
     revision = revisions[index],
@@ -305,15 +423,32 @@ local function collect_changes()
   local count = math.max(#previous, #current)
   for index = 1, count do
     if current[index] ~= previous[index] then
-      enqueue(index, current[index] or "")
+      invalidate_line(index)
     end
   end
   previous = current
 end
 
+local last_cursor_line = vim.api.nvim_win_get_cursor(natural_win)[1]
+local function leave_current_line()
+  local cursor = vim.api.nvim_win_get_cursor(natural_win)[1]
+  if last_cursor_line ~= cursor then
+    leave_line(last_cursor_line)
+    last_cursor_line = cursor
+  end
+end
+
+vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
+  buffer = natural_buf,
+  callback = leave_current_line,
+})
+
 vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
   buffer = natural_buf,
   callback = function()
+    if exiting then
+      return
+    end
     sanitize_terminal_protocol()
     if debounce then
       debounce:stop()
@@ -321,19 +456,36 @@ vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
     end
     debounce = vim.uv.new_timer()
     debounce:start(300, 0, vim.schedule_wrap(function()
-      collect_changes()
+      if not exiting then
+        collect_changes()
+      end
       debounce = nil
     end))
   end,
 })
 
-local spinner_timer = vim.uv.new_timer()
-spinner_timer:start(80, 80, vim.schedule_wrap(update_status))
+spinner_timer = vim.uv.new_timer()
+spinner_timer:start(80, 80, vim.schedule_wrap(function()
+  if
+    not exiting
+    and vim.api.nvim_win_is_valid(natural_win)
+    and vim.api.nvim_win_is_valid(command_win)
+  then
+    update_status()
+  end
+end))
 
-local mouse_capture_timer = nil
 if mouse_capture_path and mouse_capture_path ~= "" then
   mouse_capture_timer = vim.uv.new_timer()
-  mouse_capture_timer:start(20, 20, vim.schedule_wrap(write_mouse_capture))
+  mouse_capture_timer:start(20, 20, vim.schedule_wrap(function()
+    if
+      not exiting
+      and vim.api.nvim_win_is_valid(natural_win)
+      and vim.api.nvim_win_is_valid(command_win)
+    then
+      write_mouse_capture()
+    end
+  end))
 end
 
 local function pending_work()
@@ -451,7 +603,19 @@ if vim.env.CRAPSH_PLAN_HEADLESS_MOUSE_TEST == "1" then
 end
 
 for index, text in ipairs(previous) do
-  enqueue(index, text)
+  revisions[index] = 0
+  submitted_revision[index] = -1
+  if text:match("^%s*$") then
+    translated[index] = true
+    set_command(index, "")
+  elseif is_comment(text) then
+    translated[index] = true
+    set_command(index, text)
+  else
+    translated[index] = false
+    set_command(index, "")
+  end
 end
+last_cursor_line = vim.api.nvim_win_get_cursor(natural_win)[1]
 
 update_status()

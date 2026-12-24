@@ -15,6 +15,10 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - `plan` side-by-side natural-language shell-script editor
 - mirrored, non-translated `#` comment lines
 - queued line translation with stale-result rejection
+- no translation until cursor leaves a changed line
+- cancel and restart queued/running work for the changed line
+- line edits invalidate queued/running translations until cursor exit
+- active and queued translations restart once per line
 - next-action planning
 - untimed foreground `fzf` selection after planner inference
 - log summarization
