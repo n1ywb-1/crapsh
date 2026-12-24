@@ -5,6 +5,10 @@ local plan_cwd = assert(vim.env.CRAPSH_PLAN_CWD)
 local plan_python = assert(vim.env.CRAPSH_PLAN_PYTHON)
 local plan_client = assert(vim.env.CRAPSH_PLAN_CLIENT)
 
+vim.opt.mouse = ""
+vim.opt.mousemoveevent = false
+vim.opt.equalalways = true
+
 local function edit_path(path)
   vim.cmd("edit " .. vim.fn.fnameescape(path))
   return vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win()
@@ -24,6 +28,31 @@ vim.bo[command_buf].modifiable = false
 
 vim.api.nvim_set_current_win(natural_win)
 
+local function layout_planner()
+  local width = vim.o.columns
+  local natural_pos = vim.api.nvim_win_get_position(natural_win)
+  local command_pos = vim.api.nvim_win_get_position(command_win)
+  local horizontal = natural_pos[1] ~= command_pos[1]
+  if width < 90 and not horizontal then
+    vim.api.nvim_win_call(natural_win, function()
+      vim.cmd("wincmd K")
+    end)
+  elseif width >= 90 and horizontal then
+    vim.api.nvim_win_call(natural_win, function()
+      vim.cmd("wincmd H")
+    end)
+  end
+  vim.cmd("wincmd =")
+  vim.schedule(function()
+    vim.cmd("redraw")
+  end)
+end
+
+vim.api.nvim_create_autocmd("VimResized", {
+  callback = layout_planner,
+})
+layout_planner()
+
 local previous = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
 local revisions = {}
 local translated = {}
@@ -34,6 +63,7 @@ local spinner = { "-", "\\", "|", "/" }
 local debounce = nil
 local MAX_CONTEXT_BEFORE = 5
 local MAX_CONTEXT_AFTER = 5
+local planner_help = "Ctrl-S save | F2 run | Leader-pc cancel"
 
 local function is_comment(text)
   return text:match("^%s*#") ~= nil
@@ -102,6 +132,7 @@ local function update_status()
     current = current .. "ready"
   end
   vim.wo[command_win].winbar = " " .. current .. " "
+  vim.wo[natural_win].winbar = " Natural-language plan | " .. planner_help .. " "
   frame = (frame % #spinner) + 1
 end
 
