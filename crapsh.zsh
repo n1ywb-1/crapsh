@@ -1049,12 +1049,11 @@ _crapsh_context_precmd() {
     _crapsh_context_refresh
     return 0
   fi
-
   local header="${base_prompt%%' %# '*}"
   local input_suffix="${base_prompt#*' %# '}"
-  header="${header//$'\n'/ }"
   local expanded="${(%)header}"
   local plain="${expanded//$'\033'\[[0-9;]##m/}"
+  plain="${plain//$'\n'/ }"
   local padding=$(( COLUMNS - ${#plain} - ${#gauge} ))
   (( padding < 0 )) && padding=0
   _CRAPSH_GAUGE_PADDING=$padding

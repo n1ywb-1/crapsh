@@ -3472,6 +3472,68 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("PADDING=19", proc.stdout)
         self.assertIn("RPROMPT=existing", proc.stdout)
 
+    def test_zsh_context_gauge_preserves_banner_newlines(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = pathlib.Path(tmp) / "context.cache"
+            cache.write_text("ctx=256/32768\n", encoding="utf-8")
+            code = (
+                "theme_precmd() { "
+                "PROMPT=$'%K{blue}jeff@host%k "
+                "%F{cyan}/tmp%f\\n%K{green}banner%k %# '; }\n"
+                "precmd_functions=(theme_precmd)\n"
+                "PROMPT='initial prompt'\n"
+                "COLUMNS=80\n"
+                f'source "{zsh_file}"\n'
+                '_crapsh_context_refresh() { :; }\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                f'_CRAPSH_CONTEXT_CACHE="{cache}"\n'
+                'for hook in "${precmd_functions[@]}"; do "$hook"; done\n'
+                'printf "PROMPT=%q\\n" "$PROMPT"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(
+            "%F\\{cyan\\}/tmp%f$'\\n'"
+            "%K\\{green\\}banner%k",
+            proc.stdout,
+        )
+
+    def test_zsh_context_gauge_preserves_adam1_banner(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = pathlib.Path(tmp) / "context.cache"
+            cache.write_text("ctx=256/32768\n", encoding="utf-8")
+            code = (
+                "autoload -Uz promptinit\n"
+                "promptinit\n"
+                "prompt adam1\n"
+                "COLUMNS=80\n"
+                f'source "{zsh_file}"\n'
+                '_crapsh_context_refresh() { :; }\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                f'_CRAPSH_CONTEXT_CACHE="{cache}"\n'
+                "prompt_adam1_precmd\n"
+                "BASE=$PROMPT\n"
+                "_crapsh_context_precmd\n"
+                'print -P -- "BASE=$BASE"\n'
+                'print -P -- "AFTER=$PROMPT"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("BASE=", proc.stdout)
+        self.assertIn("AFTER=", proc.stdout)
+        self.assertIn("@", proc.stdout)
+        self.assertIn("ctx=256/32768", proc.stdout)
+
     def test_zsh_captures_combined_output(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         with tempfile.TemporaryDirectory() as tmp:
