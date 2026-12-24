@@ -226,36 +226,41 @@ sf() {
 _crapsh_spinner_start() {
   local label="${1:-crapsh: working}"
   zle -R "$label"
-  if [[ -n "$_CRAPSH_SPINNER_PID" ]]; then
-    _crapsh_spinner_stop
-  fi
-  if [[ -r /dev/tty && -w /dev/tty ]]; then
-    (
-      local phase=0
-      while :; do
-        if (( phase % 2 == 0)); then
-          printf '\033[2 q' > /dev/tty
-        else
-          printf '\033[6 q' > /dev/tty
-        fi
-        phase=$((phase + 1))
-        sleep 0.12
-      done
-    ) &!
-    _CRAPSH_SPINNER_PID=$!
+  if [[ -w /dev/tty ]]; then
+    printf '\033[2 q' > /dev/tty
   fi
 }
 
 _crapsh_spinner_stop() {
-  if [[ -n "$_CRAPSH_SPINNER_PID" ]]; then
-    kill -TERM "$_CRAPSH_SPINNER_PID" 2>/dev/null
-    wait "$_CRAPSH_SPINNER_PID" 2>/dev/null
-    _CRAPSH_SPINNER_PID=""
-  fi
   if [[ -w /dev/tty ]]; then
     printf '\033[0 q' > /dev/tty
   fi
   zle -R ""
+}
+
+_crapsh_run_spinner() {
+  setopt localoptions no_monitor
+  local output_file="$1"
+  local label="$2"
+  shift 2
+
+  local -a frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+  local phase=0
+  python3 "$@" > "$output_file" 2>/dev/null &
+  local pid=$!
+
+  while kill -0 "$pid" 2>/dev/null; do
+    zle -R "${label} ${frames[$((phase % 10 + 1))]}"
+    if [[ -w /dev/tty ]]; then
+      printf '\033[2 q' > /dev/tty
+    fi
+    phase=$((phase + 1))
+    sleep 0.1
+  done
+  wait "$pid"
+  _crapsh_spinner_stop
+  cat -- "$output_file"
+  rm -f -- "$output_file"
 }
 
 # ZLE widget: Ctrl+G opens Tier 1 next-action TUI
@@ -268,17 +273,18 @@ _crapsh_tui_widget() {
   if [[ -n "$_CRAPSH_OUTPUT_FILE" && -s "$_CRAPSH_OUTPUT_FILE" ]]; then
     output_tail="$(tail -n 40 "$_CRAPSH_OUTPUT_FILE" 2>/dev/null)"
   fi
-  _crapsh_spinner_start "crapsh: planning..."
-  local chosen
-  chosen="$(python3 "$CRAPSH_PY" tui \
+  local tui_output="${CRAPSH_STATE_DIR}/tui.$$.out"
+  _crapsh_run_spinner "$tui_output" "crapsh: planning" \
+    python3 "$CRAPSH_PY" tui \
     --cwd "$PWD" \
     --last-cmd "$_CRAPSH_LAST_CMD" \
     --exit-code "$_CRAPSH_LAST_EXIT" \
     --git-status "$git_st" \
     --history "$history_text" \
     --output-tail "$output_tail" \
-    --force-tui)"
-  _crapsh_spinner_stop
+    --force-tui
+  local chosen
+  chosen="$(cat -- "$tui_output" 2>/dev/null)"
   if [[ -n "$chosen" ]]; then
     BUFFER="$chosen"
     CURSOR=${#BUFFER}
@@ -289,10 +295,11 @@ _crapsh_tui_widget() {
 # ZLE widget: Shift-Tab asks Tier 3 to complete the current buffer
 _crapsh_complete_widget() {
   [[ -z "$BUFFER" ]] && return 0
-  _crapsh_spinner_start "crapsh: completing..."
+  local complete_output="${CRAPSH_STATE_DIR}/complete.$$.out"
+  _crapsh_run_spinner "$complete_output" "crapsh: completing" \
+    python3 "$CRAPSH_PY" complete --cwd "$PWD" --buffer "$BUFFER"
   local completed
-  completed="$(python3 "$CRAPSH_PY" complete --cwd "$PWD" --buffer "$BUFFER" 2>/dev/null)"
-  _crapsh_spinner_stop
+  completed="$(cat -- "$complete_output" 2>/dev/null)"
   if [[ -n "$completed" ]]; then
     if [[ "${AI_SH_MODE:-interactive}" == "agent" ]]; then
       completed="$(printf "%s" "$completed" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("cmd",""))' 2>/dev/null)"

@@ -143,6 +143,11 @@ after the shell has been idle for 120 seconds.
 - `Ctrl+C` cancels work.
 - Plan-after-command and idle-plan may be enabled separately.
 
+While a planner or completion request is running, Zsh shows an animated
+braille status line and resets the terminal cursor afterward. Background
+spinner/subprocess work is disowned and monitored without Zsh job-completion
+noise.
+
 ### Command completion
 
 Default key bindings:

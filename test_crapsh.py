@@ -304,10 +304,13 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("_crapsh_tui_widget", proc.stdout)
         self.assertIn("_crapsh_complete_widget", proc.stdout)
 
-    def test_zsh_background_subprocesses_are_disowned(self) -> None:
+    def test_zsh_background_spinner_is_quiet_and_waits(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         source_text = zsh_file.read_text(encoding="utf-8")
-        self.assertIn(") &!", source_text)
+        self.assertIn("setopt localoptions no_monitor", source_text)
+        self.assertIn("wait \"$pid\"", source_text)
+        self.assertIn("_crapsh_run_spinner", source_text)
+        self.assertIn("⠋", source_text)
         self.assertIn("\\033[0 q", source_text)
 
     def test_zsh_idle_plan_and_sf_modes_are_opt_in(self) -> None:
@@ -341,6 +344,15 @@ class TestCrapshUnit(unittest.TestCase):
 
 
 class TestCrapshIntegration(unittest.TestCase):
+    def test_zsh_plugin_syntax(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        proc = subprocess.run(
+            ["zsh", "-n", str(zsh_file)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_cli_help_lists_only_local_features(self) -> None:
         proc = subprocess.run(
             ["python3", "crapsh.py", "--help"],
