@@ -810,6 +810,18 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("for index, text in ipairs(previous)", script)
         self.assertIn('"--script-context"', script)
         self.assertIn("build_script_context", script)
+
+    def test_plan_neovim_uses_click_only_mouse_reporting(self) -> None:
+        script = pathlib.Path(__file__).with_name(
+            "plan_nvim.lua"
+        ).read_text(encoding="utf-8")
+        self.assertIn('vim.opt.mouse = "a"', script)
+        self.assertIn("vim.opt.mousemoveevent = false", script)
+        self.assertIn("nvim_out_write", script)
+        self.assertIn("\\27[?1003l", script)
+        self.assertIn("\\27[?1002l", script)
+        self.assertIn("\\27[?1000h", script)
+        self.assertIn("\\27[?1006h", script)
         self.assertIn('{ "\\27[A", "<Up>" }', script)
 
     def test_zsh_control_arrow_sequences_are_bound(self) -> None:

@@ -108,7 +108,12 @@ def _set_terminal_keypad(enabled: bool) -> None:
     curses.setupterm(term=os.environ.get("TERM"))
     capability = curses.tigetstr("smkx" if enabled else "rmkx")
     if capability:
-        os.write(output, capability)
+        mouse = (
+            b"\x1b[?1003l\x1b[?1002l\x1b[?1000h\x1b[?1006h"
+            if enabled
+            else b"\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1006l"
+        )
+        os.write(output, capability + mouse)
 
 
 def run_editor(

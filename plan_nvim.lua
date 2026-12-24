@@ -10,6 +10,13 @@ vim.opt.mousemoveevent = false
 vim.opt.ttyfast = true
 vim.opt.equalalways = true
 
+-- Mint Terminal/VS Code-style terminals expose SGR mouse reporting.
+-- Disable all-motion and drag tracking, then enable clicks only.
+vim.api.nvim_out_write("\27[?1003l\27[?1002l\27[?1000h\27[?1006h")
+
+-- Neovim must never receive terminal mouse-motion sequences from MINTerm.
+-- Click reporting is retained by mouse=a; only mousemoveevent is disabled.
+
 local function edit_path(path)
   vim.cmd("edit " .. vim.fn.fnameescape(path))
   return vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win()
@@ -119,6 +126,13 @@ if mouse_capture_path and mouse_capture_path ~= "" then
     callback = write_mouse_capture,
   })
 end
+
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  once = true,
+  callback = function()
+    vim.api.nvim_out_write("\27[?1003l\27[?1002l\27[?1000l\27[?1006l")
+  end,
+})
 
 local function sanitize_terminal_protocol()
   local lines = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
