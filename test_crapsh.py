@@ -20,7 +20,7 @@ import threading
 import time
 import typing
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 import crapsh
@@ -2742,48 +2742,27 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_MENU_MAX_TOKENS"], "512")
         self.assertEqual(env["CRAPSH_WARM_ON_START"], "1")
         self.assertEqual(env["CRAPSH_WARM_TIMEOUT"], "30")
-        self.assertEqual(env["CRAPSH_AUTOPILOT_MODE"], "0")
+
+    def test_interactive_mode_has_no_runtime_switch(self) -> None:
+        env = start_crapsh.build_environment({})
         self.assertNotIn("AI_SH_MODE", env)
+        self.assertNotIn("CRAPSH_AUTOPILOT_MODE", env)
+        for flag in ("--ai-sh-mode", "--autopilot-mode"):
+            with self.subTest(flag=flag), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    start_crapsh.parse_arguments([flag])
 
-    def test_autopilot_mode_is_disabled_by_default(self) -> None:
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(crapsh.autopilot_mode())
-
-    def test_autopilot_mode_is_enabled_by_environment(self) -> None:
-        with mock.patch.dict(
-            os.environ,
-            {"CRAPSH_AUTOPILOT_MODE": "1"},
-            clear=True,
-        ):
-            self.assertTrue(crapsh.autopilot_mode())
-
-    def test_autopilot_launcher_flags_are_mutually_exclusive(self) -> None:
-        enabled = start_crapsh.parse_arguments(
-            ["--autopilot-mode"]
-        )
-        disabled = start_crapsh.parse_arguments(
-            ["--no-autopilot-mode"]
-        )
-        self.assertTrue(enabled.autopilot_mode)
-        self.assertFalse(disabled.autopilot_mode)
-
-    def test_autopilot_setting_uses_only_new_name(self) -> None:
-        zsh_source = pathlib.Path(__file__).with_name(
-            "crapsh.zsh"
-        ).read_text(encoding="utf-8")
-        ini_text = (
-            pathlib.Path(__file__).with_name("start_crapsh.ini")
-            .read_text(encoding="utf-8")
-        )
-        zshrc_text = (pathlib.Path.home() / ".zshrc").read_text(
-            encoding="utf-8"
-        )
-        self.assertNotIn("AI_SH_MODE", zsh_source)
-        self.assertNotIn("agent_mode", zsh_source)
-        self.assertIn("CRAPSH_AUTOPILOT_MODE", zsh_source)
-        self.assertIn("autopilot_mode = false", ini_text)
-        self.assertNotIn("AI_SH_MODE", zshrc_text)
-        self.assertIn("CRAPSH_AUTOPILOT_MODE", zshrc_text)
+        files = [
+            pathlib.Path(__file__).with_name("crapsh.py"),
+            pathlib.Path(__file__).with_name("crapsh.zsh"),
+            pathlib.Path(__file__).with_name("start_crapsh.py"),
+            pathlib.Path(__file__).with_name("start_crapsh.ini"),
+        ]
+        source = "\n".join(path.read_text(encoding="utf-8") for path in files)
+        self.assertNotIn("AI_SH_MODE", source)
+        self.assertNotIn("agent_mode", source)
+        self.assertNotIn("autopilot_mode", source)
+        self.assertNotIn("CRAPSH_AUTOPILOT_MODE", source)
 
     def test_warm_command_uses_tiny_model_probe(self) -> None:
         node = crapsh.Node(
@@ -2810,7 +2789,6 @@ class TestCrapshUnit(unittest.TestCase):
                 config=[],
                 py=None,
                 state_dir=None,
-                autopilot_mode=None,
                 url=None,
                 model=None,
                 api_mode=None,
@@ -2854,7 +2832,6 @@ class TestCrapshUnit(unittest.TestCase):
                 config=[],
                 py=None,
                 state_dir=None,
-                autopilot_mode=None,
                 url=None,
                 model=None,
                 api_mode=None,

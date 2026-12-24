@@ -35,6 +35,8 @@ source /home/jeff/crapsh/crapsh.zsh
 The plugin is also sourced from `/home/jeff/.zshrc`.
 The launcher keeps global Zsh initialization enabled so terminfo key bindings
 and application-cursor mode match a normal interactive Zsh session.
+Sourcing the plugin always enables Crapsh's interactive features. To opt out,
+use a different shell configuration that does not source `crapsh.zsh`.
 
 ## Local configuration
 
@@ -54,7 +56,6 @@ ask_model =
 gen_model =
 system1_url = http://127.0.0.1:8083
 system1_model =
-autopilot_mode = false
 warm_on_start = true
 warm_timeout = 30
 plan_after_command = false
@@ -91,7 +92,6 @@ export CRAPSH_GEN_MODEL=qwen-gen
 export CRAPSH_SYSTEM1_URL=http://127.0.0.1:8083
 export CRAPSH_SYSTEM1_MODEL=julia1
 export CRAPSH_MENU_MAX_TOKENS=512
-export CRAPSH_AUTOPILOT_MODE=0
 export CRAPSH_WARM_ON_START=1
 export CRAPSH_WARM_TIMEOUT=30
 ```
@@ -105,11 +105,6 @@ typed command-intent paths use the larger headroom.
 `start_crapsh.py` launcher starts Zsh. It is not retriggered merely because
 the plugin is sourced by an additional Zsh process. Set it to `0` to disable.
 `CRAPSH_WARM_TIMEOUT` bounds the probe timeout in seconds.
-
-Autopilot mode is off by default. Set `CRAPSH_AUTOPILOT_MODE=1` or pass
-`--autopilot-mode` to the launcher for machine-oriented JSON completion/TUI
-output and reduced interactive capture. Use `CRAPSH_AUTOPILOT_MODE=0` or
-`--no-autopilot-mode` for the normal interactive shell behavior.
 
 Set `CRAPSH_SUMMARIZE_MODEL` or another feature override only to an exact
 lifecycle alias that is already loaded and verified. Aion is a separate

@@ -650,14 +650,6 @@ def is_destructive(cmd: str) -> bool:
     return False
 
 
-def autopilot_mode() -> bool:
-    """Return whether machine-oriented autopilot output is enabled."""
-    return os.environ.get(
-        "CRAPSH_AUTOPILOT_MODE",
-        "0",
-    ).strip().lower() in {"1", "true", "yes", "on"}
-
-
 def chunk_lines(lines: list[str], chunk_size: int = 80) -> list[str]:
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
@@ -903,68 +895,24 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
                 "placeholders": placeholders,
             },
         )
-    except Exception as exc:
-        if autopilot_mode():
-            print(
-                json.dumps(
-                    {
-                        "cmd": args.buffer,
-                        "reason": str(exc),
-                        "node": "none",
-                    }
-                )
-            )
-        else:
-            print(args.buffer)
+    except Exception:
+        print(args.buffer)
         return 1
 
     completed = raw.splitlines()[0].strip() if raw else args.buffer
     unresolved = completion_placeholders(completed) if placeholders else []
     if unresolved:
         reason = "Unresolved placeholder(s): " + ", ".join(unresolved)
-        if autopilot_mode():
-            print(
-                json.dumps(
-                    {
-                        "cmd": args.buffer,
-                        "reason": reason,
-                        "node": node_name,
-                    }
-                )
-            )
-        else:
-            print(f"[crapsh] {reason}", file=sys.stderr)
+        print(f"[crapsh] {reason}", file=sys.stderr)
         return 1
     if placeholders and not completion_preserves_template(
         args.buffer,
         completed,
     ):
         reason = "Completion changed non-placeholder text"
-        if autopilot_mode():
-            print(
-                json.dumps(
-                    {
-                        "cmd": args.buffer,
-                        "reason": reason,
-                        "node": node_name,
-                    }
-                )
-            )
-        else:
-            print(f"[crapsh] {reason}", file=sys.stderr)
+        print(f"[crapsh] {reason}", file=sys.stderr)
         return 1
-    if autopilot_mode():
-        print(
-            json.dumps(
-                {
-                    "cmd": completed,
-                    "reason": "",
-                    "node": node_name,
-                }
-            )
-        )
-    else:
-        print(completed)
+    print(completed)
     return 0
 
 
@@ -3194,8 +3142,6 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
 
 
 def cmd_tui(node: Node, args: argparse.Namespace) -> int:
-    if autopilot_mode():
-        return cmd_plan(node, args)
     if (
         not getattr(args, "force_tui", False)
         and not sys.stdin.isatty()

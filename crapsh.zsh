@@ -59,8 +59,6 @@ typeset -ga CRAPSH_DENYLIST=(
 )
 
 _crapsh_should_capture() {
-  [[ "${CRAPSH_AUTOPILOT_MODE:-0}" =~ ^(1|true|yes|on)$ ]] && return 1
-
   local command_text="${1:-}"
   local -a words
   words=(${=command_text})
@@ -327,7 +325,6 @@ _crapsh_precmd() {
   fi
 
   [[ -z "$_CRAPSH_LAST_CMD" ]] && return 0
-  [[ "${CRAPSH_AUTOPILOT_MODE:-0}" =~ ^(1|true|yes|on)$ ]] && return 0
 
   if (( exit_code != 0 )); then
     local fix_json
@@ -1017,9 +1014,6 @@ _crapsh_complete_widget() {
   fi
   rm -f -- "$complete_output"
   if [[ -n "$completed" ]]; then
-    if [[ "${CRAPSH_AUTOPILOT_MODE:-0}" =~ ^(1|true|yes|on)$ ]]; then
-      completed="$(printf "%s" "$completed" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("cmd",""))' 2>/dev/null)"
-    fi
     if [[ -n "$completed" ]]; then
       BUFFER="$completed"
       CURSOR=${#BUFFER}
