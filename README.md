@@ -3,6 +3,19 @@
 `crapsh` is a local Zsh assistant for Lemur's OpenAI-compatible
 `ik_llama.cpp` endpoint. It does not route requests across a cluster.
 
+```zsh
+jeff@jeff-Lemur-Pro ~/crapsh % git push upstream                                                                          ctx=155/32768
+fatal: The current branch master has no upstream branch.
+To push the current branch and set the remote as upstream, use
+
+    git push --set-upstream upstream master
+
+To have this happen automatically for branches without a tracking
+upstream, see 'push.autoSetupRemote' in 'git help config'.
+
+[crapsh] The current branch 'master' has no upstream tracking branch set. Use --set-upstream to push and set the remote 'upstream' as the tracking branch for 'master'. -> git push --set-upstream upstream master
+```
+
 ## Requirements
 
 - Zsh
