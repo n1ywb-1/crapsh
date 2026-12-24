@@ -372,6 +372,26 @@ def cmd_context(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_warm(node: Node, args: argparse.Namespace) -> int:
+    """Warm the configured chat model with one tiny background-safe probe."""
+    timeout = float(args.timeout)
+    if timeout <= 0:
+        raise ValueError("warm timeout must be positive")
+    warm_node = dataclasses.replace(node, timeout=timeout)
+    try:
+        generate_local(
+            warm_node,
+            "Reply with one short word.",
+            "Warm-up probe. Reply only OK.",
+            json_mode=False,
+            task="model_warmup",
+            routing_context={"purpose": "shell_start_warmup"},
+        )
+    except (RuntimeError, OSError, ValueError):
+        return 1
+    return 0
+
+
 def call_ollama_api(
     node: Node,
     prompt: str,
@@ -394,6 +414,8 @@ def call_ollama_api(
     }
     if task in {"next_actions", "shell_question"}:
         payload["options"]["num_predict"] = node.menu_max_tokens
+    if task == "model_warmup":
+        payload["options"]["num_predict"] = 1
     if json_mode:
         payload["format"] = "json"
     data = json.dumps(payload).encode("utf-8")
@@ -446,6 +468,8 @@ def call_openai(
     }
     if task in {"next_actions", "shell_question"}:
         payload["max_tokens"] = node.menu_max_tokens
+    if task == "model_warmup":
+        payload["max_tokens"] = 1
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         endpoint,
@@ -3257,6 +3281,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_context = sub.add_parser("context")
     p_context.add_argument("--timeout", type=float, default=0.3)
     p_context.add_argument("--max-context", type=int, default=32768)
+    p_warm = sub.add_parser("warm")
+    p_warm.add_argument("--timeout", type=float, default=30)
     p_models = sub.add_parser("models")
     p_models.add_argument(
         "--config-dir",
@@ -3369,6 +3395,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_complete(node, args)
     if args.subcmd == "summarize":
         return cmd_summarize(node, args)
+    if args.subcmd == "warm":
+        return cmd_warm(node, args)
     if args.subcmd == "ask":
         if not args.reset and not args.question.strip():
             p = build_parser()

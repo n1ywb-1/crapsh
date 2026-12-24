@@ -53,6 +53,8 @@ BUILT_IN = {
     "context_timeout": "0.3",
     "context_max": "32768",
     "menu_max_tokens": "192",
+    "warm_on_start": "true",
+    "warm_timeout": "30",
 }
 
 ALLOWED_OPTIONS = frozenset(BUILT_IN)
@@ -98,6 +100,8 @@ class LauncherSettings:
     context_timeout: float
     context_max: int
     menu_max_tokens: int
+    warm_on_start: bool
+    warm_timeout: int
 
 
 def _read_ini(paths: Sequence[Path]) -> configparser.ConfigParser:
@@ -380,6 +384,18 @@ def load_settings(
         getattr(parsed, "menu_max_tokens", None),
         _effective(parser, "menu_max_tokens"),
     ).strip()
+    warm_on_start_raw = _environment_override(
+        environment,
+        "CRAPSH_WARM_ON_START",
+        getattr(parsed, "warm_on_start", None),
+        _effective(parser, "warm_on_start"),
+    ).strip().lower()
+    warm_timeout_raw = _environment_override(
+        environment,
+        "CRAPSH_WARM_TIMEOUT",
+        getattr(parsed, "warm_timeout", None),
+        _effective(parser, "warm_timeout"),
+    ).strip()
 
     timeout_raw = _environment_override(
         environment,
@@ -465,6 +481,27 @@ def load_settings(
         raise LauncherError(
             "menu max tokens must be between 16 and 512"
         )
+    if warm_on_start_raw not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        raise LauncherError(
+            f"invalid CRAPSH_WARM_ON_START: {warm_on_start_raw}"
+        )
+    try:
+        warm_timeout = int(warm_timeout_raw)
+    except ValueError as error:
+        raise LauncherError(
+            "invalid warm timeout configuration"
+        ) from error
+    if warm_timeout <= 0:
+        raise LauncherError("warm timeout must be positive")
     plan_after_command = plan_after_command_raw in {"1", "true", "yes", "on"}
     sf_after_command = sf_after_command_raw in {"1", "true", "yes", "on"}
     idle_plan = idle_plan_raw in {"1", "true", "yes", "on"}
@@ -502,6 +539,13 @@ def load_settings(
         context_timeout=context_timeout,
         context_max=context_max,
         menu_max_tokens=menu_max_tokens,
+        warm_on_start=warm_on_start_raw in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        },
+        warm_timeout=warm_timeout,
     )
 
 
@@ -568,6 +612,11 @@ def build_environment(
             context_timeout=float(_effective(parser, "context_timeout")),
             context_max=int(_effective(parser, "context_max")),
             menu_max_tokens=int(_effective(parser, "menu_max_tokens")),
+            warm_on_start=_effective(
+                parser,
+                "warm_on_start",
+            ).strip().lower() in {"1", "true", "yes", "on"},
+            warm_timeout=int(_effective(parser, "warm_timeout")),
         )
     else:
         environment = dict(base_environment or {})
@@ -610,6 +659,10 @@ def build_environment(
             "CRAPSH_CONTEXT_TIMEOUT": str(settings.context_timeout),
             "CRAPSH_CONTEXT_MAX": str(settings.context_max),
             "CRAPSH_MENU_MAX_TOKENS": str(settings.menu_max_tokens),
+            "CRAPSH_WARM_ON_START": (
+                "1" if settings.warm_on_start else "0"
+            ),
+            "CRAPSH_WARM_TIMEOUT": str(settings.warm_timeout),
         }
     )
     return environment
@@ -621,6 +674,8 @@ def build_zshrc(settings: LauncherSettings) -> str:
     if settings.load_user_zshrc and settings.user_zshrc.is_file():
         lines.append(f"source {shlex.quote(str(settings.user_zshrc))}")
     lines.append(f"source {shlex.quote(str(settings.plugin))}")
+    if settings.warm_on_start:
+        lines.append("_crapsh_warm_model")
     return "\n".join(lines) + "\n"
 
 
@@ -712,6 +767,19 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--context-timeout", type=float)
     parser.add_argument("--context-max", type=int)
     parser.add_argument("--menu-max-tokens", type=int)
+    warm_group = parser.add_mutually_exclusive_group()
+    warm_group.add_argument(
+        "--warm-on-start",
+        dest="warm_on_start",
+        action="store_true",
+    )
+    warm_group.add_argument(
+        "--no-warm-on-start",
+        dest="warm_on_start",
+        action="store_false",
+    )
+    parser.set_defaults(warm_on_start=None)
+    parser.add_argument("--warm-timeout", type=int)
     return parser.parse_args(arguments)
 
 

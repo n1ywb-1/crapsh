@@ -17,6 +17,9 @@ typeset -g CRAPSH_IDLE_TIMEOUT="${CRAPSH_IDLE_TIMEOUT:-120}"
 typeset -g CRAPSH_CONTEXT_GAUGE="${CRAPSH_CONTEXT_GAUGE:-1}"
 typeset -g CRAPSH_CONTEXT_TIMEOUT="${CRAPSH_CONTEXT_TIMEOUT:-0.3}"
 typeset -g CRAPSH_CONTEXT_MAX="${CRAPSH_CONTEXT_MAX:-32768}"
+typeset -g CRAPSH_WARM_ON_START="${CRAPSH_WARM_ON_START:-1}"
+typeset -g CRAPSH_WARM_TIMEOUT="${CRAPSH_WARM_TIMEOUT:-30}"
+typeset -g _CRAPSH_WARM_STARTED=0
 typeset -g _CRAPSH_IDLE_PLANNED=0
 typeset -g _CRAPSH_LAST_CMD=""
 typeset -g _CRAPSH_LAST_EXIT=0
@@ -1000,6 +1003,21 @@ _crapsh_complete_widget() {
     fi
   fi
   zle redisplay
+}
+
+# Warm the configured chat model once for this launcher startup.
+_crapsh_warm_model() {
+  case "${CRAPSH_WARM_ON_START:-1}" in
+    1|true|yes|on) ;;
+    *) return 0 ;;
+  esac
+  (( _CRAPSH_WARM_STARTED == 0 )) || return 0
+  _CRAPSH_WARM_STARTED=1
+  (
+    python3 "$CRAPSH_PY" warm \
+      --timeout "$CRAPSH_WARM_TIMEOUT" \
+      >/dev/null 2>&1
+  ) &!
 }
 
 # Prompt context gauge

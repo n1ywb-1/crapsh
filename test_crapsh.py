@@ -2201,6 +2201,32 @@ class TestCrapshUnit(unittest.TestCase):
             ],
         )
 
+    def test_openai_warmup_request_has_one_output_token(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            response = crapsh.call_openai(
+                node,
+                "Reply with one short word.",
+                "Warm-up probe.",
+                json_mode=False,
+                task="model_warmup",
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("git status", response)
+        self.assertEqual(
+            MockOllamaHandler.last_payload["max_tokens"],
+            1,
+        )
+
     def test_openai_menu_request_has_bounded_output_tokens(self) -> None:
         server, url = start_mock_server()
         try:
@@ -2710,6 +2736,115 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_CONTEXT_TIMEOUT"], "0.3")
         self.assertEqual(env["CRAPSH_CONTEXT_MAX"], "32768")
         self.assertEqual(env["CRAPSH_MENU_MAX_TOKENS"], "192")
+        self.assertEqual(env["CRAPSH_WARM_ON_START"], "1")
+        self.assertEqual(env["CRAPSH_WARM_TIMEOUT"], "30")
+
+    def test_warm_command_uses_tiny_model_probe(self) -> None:
+        node = crapsh.Node(
+            "lemur",
+            "http://127.0.0.1:8080",
+            "qwen4-swift-iq4-xs",
+            300.0,
+            "openai",
+        )
+        args = argparse.Namespace(timeout=30)
+        with mock.patch(
+            "crapsh.generate_local",
+            return_value=("OK", "lemur"),
+        ) as generate:
+            rc = crapsh.cmd_warm(node, args)
+        self.assertEqual(rc, 0)
+        call = generate.call_args
+        self.assertEqual(call.kwargs["task"], "model_warmup")
+        self.assertEqual(call.kwargs["json_mode"], False)
+
+    def test_launcher_startup_warmup_is_opt_in(self) -> None:
+        launcher = start_crapsh.load_settings(
+            argparse.Namespace(
+                config=[],
+                py=None,
+                state_dir=None,
+                ai_sh_mode=None,
+                url=None,
+                model=None,
+                api_mode=None,
+                timeout=None,
+                completion_model=None,
+                plan_model=None,
+                summarize_model=None,
+                summarize_url=None,
+                fix_model=None,
+                ask_model=None,
+                gen_model=None,
+                system1_url=None,
+                system1_model=None,
+                user_zshrc=None,
+                no_user_zshrc=False,
+                shell=None,
+                plugin=None,
+                tui_key=None,
+                complete_key=None,
+                tui_chord=None,
+                complete_chord=None,
+                plan_after_command=None,
+                sf_after_command=None,
+                idle_plan=None,
+                idle_timeout=None,
+                context_gauge=None,
+                context_timeout=None,
+                context_max=None,
+                menu_max_tokens=None,
+                warm_on_start=True,
+                warm_timeout=30,
+            ),
+            {},
+        )
+        startup = start_crapsh.build_zshrc(launcher)
+        self.assertIn("source ", startup)
+        self.assertIn("_crapsh_warm_model", startup)
+
+        launcher_disabled = start_crapsh.load_settings(
+            argparse.Namespace(
+                config=[],
+                py=None,
+                state_dir=None,
+                ai_sh_mode=None,
+                url=None,
+                model=None,
+                api_mode=None,
+                timeout=None,
+                completion_model=None,
+                plan_model=None,
+                summarize_model=None,
+                summarize_url=None,
+                fix_model=None,
+                ask_model=None,
+                gen_model=None,
+                system1_url=None,
+                system1_model=None,
+                user_zshrc=None,
+                no_user_zshrc=False,
+                shell=None,
+                plugin=None,
+                tui_key=None,
+                complete_key=None,
+                tui_chord=None,
+                complete_chord=None,
+                plan_after_command=None,
+                sf_after_command=None,
+                idle_plan=None,
+                idle_timeout=None,
+                context_gauge=None,
+                context_timeout=None,
+                context_max=None,
+                menu_max_tokens=None,
+                warm_on_start=False,
+                warm_timeout=30,
+            ),
+            {},
+        )
+        startup_disabled = start_crapsh.build_zshrc(launcher_disabled)
+        self.assertNotIn("_crapsh_warm_model", startup_disabled)
 
     def test_launcher_uses_global_zsh_terminal_initialization(self) -> None:
         completed: subprocess.CompletedProcess[list[str]] = (
@@ -3649,6 +3784,41 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.stdout.count("$'\\n'"), 2)
         self.assertNotIn("%F{cyan}ctx=256/32768%f\n", proc.stdout)
         self.assertIn("%n@%m", proc.stdout)
+
+    def test_zsh_warm_on_start_runs_background_probe_once(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "warm.args"
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            fake_client.write_text(
+                (
+                    'import sys\n'
+                    f'open("{marker}", "w").write(" ".join(sys.argv[1:]))\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'CRAPSH_WARM_ON_START=1\n'
+                'CRAPSH_WARM_TIMEOUT=30\n'
+                '_crapsh_warm_model\n'
+                'sleep 0.2\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            arguments = (
+                marker.read_text(encoding="utf-8")
+                if marker.exists()
+                else ""
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("warm", arguments)
+        self.assertIn("--timeout 30", arguments)
 
     def test_zsh_context_gauge_never_prints_standalone_gauge(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

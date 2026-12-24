@@ -54,6 +54,8 @@ ask_model =
 gen_model =
 system1_url = http://127.0.0.1:8083
 system1_model =
+warm_on_start = true
+warm_timeout = 30
 plan_after_command = false
 sf_after_command = false
 idle_plan = false
@@ -88,12 +90,19 @@ export CRAPSH_GEN_MODEL=qwen-gen
 export CRAPSH_SYSTEM1_URL=http://127.0.0.1:8083
 export CRAPSH_SYSTEM1_MODEL=julia1
 export CRAPSH_MENU_MAX_TOKENS=192
+export CRAPSH_WARM_ON_START=1
+export CRAPSH_WARM_TIMEOUT=30
 ```
 
 `CRAPSH_MENU_MAX_TOKENS` bounds next-action and ask-menu generation. It must
 be an integer from 16 through 512. The default is 192. Live 35B Lemur tests
 showed lower token bounds could truncate menu JSON; the richer ask and typed
 command-intent paths use 192 for headroom.
+
+`CRAPSH_WARM_ON_START=1` sends one tiny background chat probe when the
+`start_crapsh.py` launcher starts Zsh. It is not retriggered merely because
+the plugin is sourced by an additional Zsh process. Set it to `0` to disable.
+`CRAPSH_WARM_TIMEOUT` bounds the probe timeout in seconds.
 
 Set `CRAPSH_SUMMARIZE_MODEL` or another feature override only to an exact
 lifecycle alias that is already loaded and verified. Aion is a separate
