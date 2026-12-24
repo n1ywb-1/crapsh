@@ -34,6 +34,10 @@ MAYBE_HISTORY_LIMIT = 4
 MAYBE_HISTORY_MAX_CHARS = 4000
 GEN_HISTORY_LIMIT = 4
 GEN_HISTORY_MAX_CHARS = 8000
+RISK_HISTORY_LIMIT = 4
+RISK_HISTORY_MAX_CHARS = 4000
+TRIAGE_HISTORY_LIMIT = 4
+TRIAGE_HISTORY_MAX_CHARS = 4000
 QA_FILE_MAX_BYTES = 200000
 QA_FILE_CONTEXT_MAX_CHARS = 30000
 QA_PIPED_CONTEXT_MAX_CHARS = 24000
@@ -1057,6 +1061,170 @@ def save_maybe_turn(
     path.chmod(0o600)
 
 
+def load_risk_history(path: pathlib.Path | None) -> list[dict[str, str]]:
+    """Read one validated per-Zsh risk transcript."""
+    if path is None or not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8", errors="strict"))
+    if not isinstance(raw, list):
+        raise ValueError("Risk history is not a JSON list")
+    history: list[dict[str, str]] = []
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("operation"), str)
+            or not isinstance(item.get("answer"), str)
+        ):
+            raise ValueError("Risk history contains an invalid turn")
+        piped_context = item.get("piped_context", "")
+        if not isinstance(piped_context, str):
+            raise ValueError(
+                "Risk history contains an invalid piped context"
+            )
+        history.append(
+            {
+                "operation": item["operation"],
+                "answer": item["answer"],
+                "piped_context": piped_context,
+            }
+        )
+    return history[-RISK_HISTORY_LIMIT:]
+
+
+def format_risk_history(history: list[dict[str, str]]) -> str:
+    """Format recent risk turns within the model context cap."""
+    turns = [
+        (
+            f"Q: {turn['operation']}\n"
+            f"A: {turn['answer']}"
+            + (
+                f"\nPiped context:\n{turn.get('piped_context', '')}"
+                if turn.get("piped_context", "")
+                else ""
+            )
+        )
+        for turn in history
+    ]
+    text = "\n\n".join(turns)
+    if len(text) <= RISK_HISTORY_MAX_CHARS:
+        return text
+    marker = "[... earlier risk turns omitted ...]\n"
+    return marker + text[-(RISK_HISTORY_MAX_CHARS - len(marker)) :]
+
+
+def save_risk_turn(
+    path: pathlib.Path | None,
+    operation: str,
+    answer: str,
+    piped_context: str = "",
+) -> None:
+    """Atomically append one bounded risk turn with private permissions."""
+    if path is None:
+        return
+    history = load_risk_history(path)
+    history.append(
+        {
+            "operation": operation,
+            "answer": answer,
+            "piped_context": piped_context,
+        }
+    )
+    history = history[-RISK_HISTORY_LIMIT:]
+    ensure_state_dir()
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.parent.chmod(0o700)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(history, ensure_ascii=True),
+        encoding="utf-8",
+    )
+    temporary.chmod(0o600)
+    temporary.replace(path)
+    path.chmod(0o600)
+
+
+def load_triage_history(path: pathlib.Path | None) -> list[dict[str, str]]:
+    """Read one validated per-Zsh triage transcript."""
+    if path is None or not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8", errors="strict"))
+    if not isinstance(raw, list):
+        raise ValueError("Triage history is not a JSON list")
+    history: list[dict[str, str]] = []
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("request"), str)
+            or not isinstance(item.get("answer"), str)
+        ):
+            raise ValueError("Triage history contains an invalid turn")
+        piped_context = item.get("piped_context", "")
+        if not isinstance(piped_context, str):
+            raise ValueError(
+                "Triage history contains an invalid piped context"
+            )
+        history.append(
+            {
+                "request": item["request"],
+                "answer": item["answer"],
+                "piped_context": piped_context,
+            }
+        )
+    return history[-TRIAGE_HISTORY_LIMIT:]
+
+
+def format_triage_history(history: list[dict[str, str]]) -> str:
+    """Format recent triage turns within the model context cap."""
+    turns = [
+        (
+            f"Q: {turn['request']}\n"
+            f"A: {turn['answer']}"
+            + (
+                f"\nPiped context:\n{turn.get('piped_context', '')}"
+                if turn.get("piped_context", "")
+                else ""
+            )
+        )
+        for turn in history
+    ]
+    text = "\n\n".join(turns)
+    if len(text) <= TRIAGE_HISTORY_MAX_CHARS:
+        return text
+    marker = "[... earlier triage turns omitted ...]\n"
+    return marker + text[-(TRIAGE_HISTORY_MAX_CHARS - len(marker)) :]
+
+
+def save_triage_turn(
+    path: pathlib.Path | None,
+    request: str,
+    answer: str,
+    piped_context: str = "",
+) -> None:
+    """Atomically append one bounded triage turn with private permissions."""
+    if path is None:
+        return
+    history = load_triage_history(path)
+    history.append(
+        {
+            "request": request,
+            "answer": answer,
+            "piped_context": piped_context,
+        }
+    )
+    history = history[-TRIAGE_HISTORY_LIMIT:]
+    ensure_state_dir()
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.parent.chmod(0o700)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(history, ensure_ascii=True),
+        encoding="utf-8",
+    )
+    temporary.chmod(0o600)
+    temporary.replace(path)
+    path.chmod(0o600)
+
+
 def load_gen_history(path: pathlib.Path | None) -> list[dict[str, str]]:
     """Read one validated per-Zsh generation transcript."""
     if path is None or not path.exists():
@@ -1866,6 +2034,504 @@ def cmd_maybe(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+RISK_CHOICES = (
+    "read_only",
+    "mutating",
+    "destructive",
+    "unclear",
+)
+
+
+def build_risk_payload(
+    *,
+    operation: str,
+    cwd: str,
+    piped_context: str,
+    recent_risk: str = "",
+    last_cmd: str = "",
+    exit_code: int = 0,
+    git_status: str = "",
+    history: str = "",
+    output_tail: str = "",
+    last_digest: str = "",
+    model: str = "",
+) -> dict[str, typing.Any]:
+    """Build one strict System One operation-risk choice request."""
+    state = (
+        f"cwd: {cwd}\n"
+        f"recent_risk:\n{recent_risk or '(none)'}\n"
+        f"piped_context:\n{piped_context or '(none)'}\n"
+        f"operation:\n{operation}\n"
+        f"last_cmd: {last_cmd or '(none)'}\n"
+        f"exit_code: {exit_code}\n"
+        f"git_status: {git_status or '(none)'}\n"
+        f"history:\n{history or '(none)'}\n"
+        f"last_output_tail:\n{output_tail or '(none)'}\n"
+        f"last_digest:\n{last_digest or '(none)'}"
+    )
+    payload: dict[str, typing.Any] = {
+        "state": state,
+        "questions": {
+            "risk": {
+                "type": "choice",
+                "instructions": operation,
+                "criteria": {
+                    "read_only": (
+                        "only observes state and does not change files"
+                    ),
+                    "mutating": (
+                        "changes state but is bounded or reversible"
+                    ),
+                    "destructive": (
+                        "deletes, overwrites, reformats, or is hard to reverse"
+                    ),
+                    "unclear": (
+                        "the operation cannot be determined safely"
+                    ),
+                },
+            }
+        },
+    }
+    if model:
+        payload["model"] = model
+    return payload
+
+
+def parse_risk_response(
+    payload: dict[str, typing.Any],
+) -> tuple[str, dict[str, float]]:
+    """Validate and return one risk choice and probability map."""
+    answers = payload.get("answers")
+    if not isinstance(answers, dict):
+        raise ValueError("System One response has no answers object")
+    risk = answers.get("risk")
+    if not isinstance(risk, dict):
+        raise ValueError("System One response has no risk result")
+    if risk.get("type") != "choice":
+        raise ValueError("System One risk answer is not a choice")
+    choice = risk.get("choice")
+    if not isinstance(choice, str) or choice not in RISK_CHOICES:
+        raise ValueError("System One risk choice is invalid")
+    raw_probabilities = risk.get("probabilities")
+    if not isinstance(raw_probabilities, dict):
+        raise ValueError("System One risk probabilities are missing")
+    probabilities: dict[str, float] = {}
+    for label in RISK_CHOICES:
+        value = raw_probabilities.get(label)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or not 0.0 <= float(value) <= 1.0
+        ):
+            raise ValueError(
+                f"System One risk probability is invalid: {label}"
+            )
+        probabilities[label] = float(value)
+    if set(raw_probabilities) != set(RISK_CHOICES):
+        raise ValueError("System One risk probability labels are invalid")
+    probability_sum = sum(probabilities.values())
+    if not 0.98 <= probability_sum <= 1.02:
+        raise ValueError("System One risk probabilities do not sum to 1")
+    if choice not in probabilities:
+        raise ValueError("System One top risk choice is missing")
+    return choice, probabilities
+
+
+def call_risk(node: Node, payload: dict[str, typing.Any]) -> tuple[
+    str,
+    dict[str, float],
+]:
+    """Call the Lemur System One endpoint for operation risk."""
+    base_url = node.system1_url.rstrip("/")
+    endpoint = (
+        f"{base_url}/systemone"
+        if base_url.endswith("/v1")
+        else f"{base_url}/v1/systemone"
+    )
+    data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request = urllib.request.Request(
+        endpoint,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-Crapsh-Feature": "risk",
+            "X-Crapsh-Local-Only": "true",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=node.timeout) as response:
+            body: object = json.loads(
+                response.read().decode("utf-8")
+            )
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail_payload: object = json.loads(
+                exc.read().decode("utf-8")
+            )
+            if isinstance(detail_payload, dict):
+                error = detail_payload.get("error")
+                if isinstance(error, dict):
+                    message = error.get("message")
+                    if isinstance(message, str):
+                        detail = f": {message}"
+        except (
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+            OSError,
+        ):
+            pass
+        raise RuntimeError(
+            f"System One returned HTTP {exc.code}{detail}"
+        ) from exc
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+        UnicodeDecodeError,
+    ) as exc:
+        raise RuntimeError(f"System One request failed: {exc}") from exc
+    if not isinstance(body, dict):
+        raise RuntimeError("System One response is not a JSON object")
+    return parse_risk_response(body)
+
+
+def format_risk_result(
+    choice: str,
+    probabilities: dict[str, float],
+) -> str:
+    """Format one compact, human-readable risk result."""
+    ranked = sorted(
+        probabilities.items(),
+        key=lambda item: (-item[1], RISK_CHOICES.index(item[0])),
+    )
+    parts = [
+        f"{label}={int(probability * 100.0 + 0.5)}%"
+        for label, probability in ranked
+    ]
+    return f"risk: {choice}  " + "  ".join(parts)
+
+
+def cmd_risk(node: Node, args: argparse.Namespace) -> int:
+    """Classify one operation as read-only, mutating, destructive, or unclear."""
+    try:
+        piped_context = read_piped_context(args)
+    except ValueError as exc:
+        print(f"[crapsh] {exc}", file=sys.stderr)
+        return 1
+
+    conversation_file = getattr(args, "conversation_file", None)
+    try:
+        recent_risk = format_risk_history(
+            load_risk_history(conversation_file)
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            f"[crapsh] Risk history unavailable: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+
+    digest = ""
+    if LAST_DIGEST.exists():
+        digest = LAST_DIGEST.read_text(
+            encoding="utf-8",
+            errors="replace",
+        )[:1500]
+    payload = build_risk_payload(
+        operation=args.operation,
+        cwd=args.cwd,
+        piped_context=piped_context,
+        recent_risk=recent_risk,
+        last_cmd=str(getattr(args, "last_cmd", "")).strip(),
+        exit_code=int(getattr(args, "exit_code", 0)),
+        git_status=str(getattr(args, "git_status", "")).strip(),
+        history=str(getattr(args, "history", "")).strip(),
+        output_tail=str(getattr(args, "output_tail", "")).strip(),
+        last_digest=digest,
+        model=node.system1_model,
+    )
+    try:
+        choice, probabilities = call_risk(node, payload)
+    except (RuntimeError, ValueError) as exc:
+        print(f"[crapsh] {exc}", file=sys.stderr)
+        return 1
+
+    answer = format_risk_result(choice, probabilities)
+    try:
+        save_risk_turn(
+            conversation_file,
+            str(args.operation),
+            answer,
+            piped_context,
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            f"[crapsh] Risk history could not be saved: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    print(answer)
+    return 0
+
+
+TRIAGE_CHOICES = (
+    "file_search",
+    "shell_command",
+    "qa",
+    "plan",
+    "code_generation",
+    "explanation",
+)
+
+
+def build_triage_payload(
+    *,
+    request: str,
+    cwd: str,
+    piped_context: str,
+    recent_triage: str = "",
+    last_cmd: str = "",
+    exit_code: int = 0,
+    git_status: str = "",
+    history: str = "",
+    output_tail: str = "",
+    last_digest: str = "",
+    model: str = "",
+) -> dict[str, typing.Any]:
+    """Build one strict System One request-intent choice."""
+    state = (
+        f"cwd: {cwd}\n"
+        f"recent_triage:\n{recent_triage or '(none)'}\n"
+        f"piped_context:\n{piped_context or '(none)'}\n"
+        f"request:\n{request}\n"
+        f"last_cmd: {last_cmd or '(none)'}\n"
+        f"exit_code: {exit_code}\n"
+        f"git_status: {git_status or '(none)'}\n"
+        f"history:\n{history or '(none)'}\n"
+        f"last_output_tail:\n{output_tail or '(none)'}\n"
+        f"last_digest:\n{last_digest or '(none)'}"
+    )
+    payload: dict[str, typing.Any] = {
+        "state": state,
+        "questions": {
+            "triage": {
+                "type": "choice",
+                "instructions": request,
+                "criteria": {
+                    "file_search": (
+                        "find or inspect named files or text matches"
+                    ),
+                    "shell_command": (
+                        "run or present a concrete Unix shell operation"
+                    ),
+                    "qa": (
+                        "review source, files, output, or configuration"
+                    ),
+                    "plan": (
+                        "break a task into ordered implementation steps"
+                    ),
+                    "code_generation": (
+                        "generate source code or a code patch"
+                    ),
+                    "explanation": (
+                        "answer a question without changing state"
+                    ),
+                },
+            }
+        },
+    }
+    if model:
+        payload["model"] = model
+    return payload
+
+
+def parse_triage_response(
+    payload: dict[str, typing.Any],
+) -> tuple[str, dict[str, float]]:
+    """Validate and return one triage choice and probability map."""
+    answers = payload.get("answers")
+    if not isinstance(answers, dict):
+        raise ValueError("System One response has no answers object")
+    triage = answers.get("triage")
+    if not isinstance(triage, dict):
+        raise ValueError("System One response has no triage result")
+    if triage.get("type") != "choice":
+        raise ValueError("System One triage answer is not a choice")
+    choice = triage.get("choice")
+    if not isinstance(choice, str) or choice not in TRIAGE_CHOICES:
+        raise ValueError("System One triage choice is invalid")
+    raw_probabilities = triage.get("probabilities")
+    if not isinstance(raw_probabilities, dict):
+        raise ValueError("System One triage probabilities are missing")
+    probabilities: dict[str, float] = {}
+    for label in TRIAGE_CHOICES:
+        value = raw_probabilities.get(label)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or not 0.0 <= float(value) <= 1.0
+        ):
+            raise ValueError(
+                f"System One triage probability is invalid: {label}"
+            )
+        probabilities[label] = float(value)
+    if set(raw_probabilities) != set(TRIAGE_CHOICES):
+        raise ValueError("System One triage probability labels are invalid")
+    probability_sum = sum(probabilities.values())
+    if not 0.98 <= probability_sum <= 1.02:
+        raise ValueError("System One triage probabilities do not sum to 1")
+    if choice not in probabilities:
+        raise ValueError("System One top triage choice is missing")
+    return choice, probabilities
+
+
+def call_triage(
+    node: Node,
+    payload: dict[str, typing.Any],
+) -> tuple[str, dict[str, float]]:
+    """Call the Lemur System One endpoint for request triage."""
+    base_url = node.system1_url.rstrip("/")
+    endpoint = (
+        f"{base_url}/systemone"
+        if base_url.endswith("/v1")
+        else f"{base_url}/v1/systemone"
+    )
+    data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request = urllib.request.Request(
+        endpoint,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-Crapsh-Feature": "triage",
+            "X-Crapsh-Local-Only": "true",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=node.timeout) as response:
+            body: object = json.loads(
+                response.read().decode("utf-8")
+            )
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail_payload: object = json.loads(
+                exc.read().decode("utf-8")
+            )
+            if isinstance(detail_payload, dict):
+                error = detail_payload.get("error")
+                if isinstance(error, dict):
+                    message = error.get("message")
+                    if isinstance(message, str):
+                        detail = f": {message}"
+        except (
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+            OSError,
+        ):
+            pass
+        raise RuntimeError(
+            f"System One returned HTTP {exc.code}{detail}"
+        ) from exc
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+        UnicodeDecodeError,
+    ) as exc:
+        raise RuntimeError(f"System One request failed: {exc}") from exc
+    if not isinstance(body, dict):
+        raise RuntimeError("System One response is not a JSON object")
+    return parse_triage_response(body)
+
+
+def format_triage_result(
+    choice: str,
+    probabilities: dict[str, float],
+) -> str:
+    """Format one compact, human-readable triage result."""
+    ranked = sorted(
+        probabilities.items(),
+        key=lambda item: (-item[1], TRIAGE_CHOICES.index(item[0])),
+    )
+    parts = [
+        f"{label}={int(probability * 100.0 + 0.5)}%"
+        for label, probability in ranked
+    ]
+    return f"triage: {choice}  " + "  ".join(parts)
+
+
+def cmd_triage(node: Node, args: argparse.Namespace) -> int:
+    """Classify one request by primary intent."""
+    try:
+        piped_context = read_piped_context(args)
+    except ValueError as exc:
+        print(f"[crapsh] {exc}", file=sys.stderr)
+        return 1
+
+    conversation_file = getattr(args, "conversation_file", None)
+    try:
+        recent_triage = format_triage_history(
+            load_triage_history(conversation_file)
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            f"[crapsh] Triage history unavailable: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+
+    digest = ""
+    if LAST_DIGEST.exists():
+        digest = LAST_DIGEST.read_text(
+            encoding="utf-8",
+            errors="replace",
+        )[:1500]
+    payload = build_triage_payload(
+        request=args.request,
+        cwd=args.cwd,
+        piped_context=piped_context,
+        recent_triage=recent_triage,
+        last_cmd=str(getattr(args, "last_cmd", "")).strip(),
+        exit_code=int(getattr(args, "exit_code", 0)),
+        git_status=str(getattr(args, "git_status", "")).strip(),
+        history=str(getattr(args, "history", "")).strip(),
+        output_tail=str(getattr(args, "output_tail", "")).strip(),
+        last_digest=digest,
+        model=node.system1_model,
+    )
+    try:
+        choice, probabilities = call_triage(node, payload)
+    except (RuntimeError, ValueError) as exc:
+        print(f"[crapsh] {exc}", file=sys.stderr)
+        return 1
+
+    answer = format_triage_result(choice, probabilities)
+    try:
+        save_triage_turn(
+            conversation_file,
+            str(args.request),
+            answer,
+            piped_context,
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            f"[crapsh] Triage history could not be saved: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    print(answer)
+    return 0
+
+
 def cmd_gen(node: Node, args: argparse.Namespace) -> int:
     """Generate code from one prompt and optional piped context."""
     try:
@@ -2427,6 +3093,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_maybe.add_argument("--git-status", default="")
     p_maybe.add_argument("--history", default="")
     p_maybe.add_argument("--output-tail", default="")
+    p_risk = sub.add_parser("risk")
+    p_risk.add_argument("--cwd", default=".")
+    p_risk.add_argument("--operation", default="")
+    p_risk.add_argument("--stdin-file", type=pathlib.Path)
+    p_risk.add_argument("--conversation-file", type=pathlib.Path)
+    p_risk.add_argument("--last-cmd", default="")
+    p_risk.add_argument("--exit-code", type=int, default=0)
+    p_risk.add_argument("--git-status", default="")
+    p_risk.add_argument("--history", default="")
+    p_risk.add_argument("--output-tail", default="")
+    p_triage = sub.add_parser("triage")
+    p_triage.add_argument("--cwd", default=".")
+    p_triage.add_argument("--request", default="")
+    p_triage.add_argument("--stdin-file", type=pathlib.Path)
+    p_triage.add_argument("--conversation-file", type=pathlib.Path)
+    p_triage.add_argument("--last-cmd", default="")
+    p_triage.add_argument("--exit-code", type=int, default=0)
+    p_triage.add_argument("--git-status", default="")
+    p_triage.add_argument("--history", default="")
+    p_triage.add_argument("--output-tail", default="")
     p_qa = sub.add_parser("qa")
     p_qa.add_argument("--cwd", default=".")
     p_qa.add_argument("--stdin-file", type=pathlib.Path)
@@ -2480,6 +3166,16 @@ def main(argv: list[str] | None = None) -> int:
             p = build_parser()
             p.error("maybe requires --question")
         return cmd_maybe(node, args)
+    if args.subcmd == "risk":
+        if not args.operation.strip():
+            p = build_parser()
+            p.error("risk requires --operation")
+        return cmd_risk(node, args)
+    if args.subcmd == "triage":
+        if not args.request.strip():
+            p = build_parser()
+            p.error("triage requires --request")
+        return cmd_triage(node, args)
     if args.subcmd == "qa":
         args.files = [
             *getattr(args, "named_files", []),

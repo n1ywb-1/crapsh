@@ -270,6 +270,57 @@ git diff |maybe "does this modify files?"
 If the endpoint is stopped or unavailable, `maybe` reports the failure and
 does not fall back to chat generation.
 
+### `risk`
+
+Classify an operation as read-only, mutating, destructive, or unclear through
+the purpose-built System One server:
+
+```sh
+risk "delete the build directory"
+git diff | risk "classify this operation"
+```
+
+The output includes the top classification and every probability:
+
+```text
+risk: destructive  destructive=91%  mutating=5%  read_only=2%  unclear=2%
+```
+
+`risk` does not execute, queue, or present shell actions. Piped context and
+session context are bounded and sent as additional state. It uses the same
+loopback System One configuration as `maybe`.
+
+The space after `|` is optional:
+
+```sh
+git diff |risk "classify this operation"
+```
+
+### `triage`
+
+Classify a request by primary intent through the purpose-built System One
+server:
+
+```sh
+triage "find TODO comments"
+rg "TODO" src/ | triage "what kind of task is this?"
+```
+
+The output includes the top intent and every probability:
+
+```text
+triage: file_search  file_search=88%  qa=5%  shell_command=3%  plan=2%  code_generation=1%  explanation=1%
+```
+
+`triage` does not execute, route, queue, or present shell actions. Piped context
+and session context are bounded and sent as additional state.
+
+The space after `|` is optional:
+
+```sh
+rg "TODO" src/ |triage "what kind of task is this?"
+```
+
 ### `qa`
 
 Run read-only quality assurance across named files and optional piped context:
@@ -281,7 +332,7 @@ git diff --stat | qa
 git diff | qa
 ```
 
-The space after `|` is optional for `qa`, `ask`, `gen`, `maybe`, and `plan`.
+The space after `|` is optional for `qa`, `ask`, `gen`, `maybe`, `risk`, `triage`, and `plan`.
 
 `qa` resolves each file relative to the current directory, reads it with a
 bounded file-context limit, and combines it with piped stdin. Any text file is
@@ -366,7 +417,7 @@ Mouse reporting is click-only: Neovim keeps normal click support, but all-motion
 and drag tracking are disabled. Pressed-state and drag events are not written
 into the natural-language buffer.
 
-The interactive `plan`, `ask`, `gen`, `maybe`, and `model` commands bypass crapsh output
+The interactive `plan`, `ask`, `gen`, `maybe`, `risk`, `triage`, and `model` commands bypass crapsh output
 capture entirely. This keeps Neovim/fzf attached to the real terminal and
 prevents automatic post-command inference from treating the TUI invocation as
 an ordinary shell command.

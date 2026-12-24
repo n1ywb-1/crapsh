@@ -155,23 +155,100 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/v1/systemone":
             questions = body.get("questions", {})
             answer = questions.get("answer", {})
+            risk = questions.get("risk")
+            triage = questions.get("triage")
             instructions = str(answer.get("instructions", "")).lower()
-            noul = 0.82
-            if "delete" in instructions or "destructive" in instructions:
-                noul = 0.91
-            elif "read-only" in instructions:
-                noul = 0.18
-            payload = json.dumps(
-                {
-                    "model": body.get("model", "julia1"),
-                    "answers": {
-                        "answer": {
-                            "type": "noul",
-                            "noul": noul,
+            if isinstance(risk, dict):
+                instructions = str(risk.get("instructions", "")).lower()
+                if "delete" in instructions or "rm " in instructions:
+                    choice = "destructive"
+                    probabilities = {
+                        "destructive": 0.91,
+                        "mutating": 0.05,
+                        "read_only": 0.02,
+                        "unclear": 0.02,
+                    }
+                elif "grep " in instructions or "find " in instructions:
+                    choice = "read_only"
+                    probabilities = {
+                        "read_only": 0.92,
+                        "mutating": 0.03,
+                        "destructive": 0.02,
+                        "unclear": 0.03,
+                    }
+                else:
+                    choice = "unclear"
+                    probabilities = {
+                        "unclear": 0.60,
+                        "read_only": 0.20,
+                        "mutating": 0.15,
+                        "destructive": 0.05,
+                    }
+                payload = json.dumps(
+                    {
+                        "model": body.get("model", "julia1"),
+                        "answers": {
+                            "risk": {
+                                "type": "choice",
+                                "choice": choice,
+                                "probabilities": probabilities,
+                                "confidence": probabilities[choice],
+                            }
                         }
                     },
-                }
-            ).encode("utf-8")
+                ).encode("utf-8")
+            elif isinstance(triage, dict):
+                instructions = str(triage.get("instructions", "")).lower()
+                if "todo" in instructions or "grep " in instructions:
+                    choice = "file_search"
+                    probabilities = {
+                        "file_search": 0.88,
+                        "qa": 0.05,
+                        "shell_command": 0.03,
+                        "plan": 0.02,
+                        "code_generation": 0.01,
+                        "explanation": 0.01,
+                    }
+                else:
+                    choice = "explanation"
+                    probabilities = {
+                        "explanation": 0.55,
+                        "qa": 0.20,
+                        "shell_command": 0.10,
+                        "plan": 0.08,
+                        "code_generation": 0.05,
+                        "file_search": 0.02,
+                    }
+                payload = json.dumps(
+                    {
+                        "model": body.get("model", "julia1"),
+                        "answers": {
+                            "triage": {
+                                "type": "choice",
+                                "choice": choice,
+                                "probabilities": probabilities,
+                                "confidence": probabilities[choice],
+                            }
+                        },
+                    }
+                ).encode("utf-8")
+            else:
+                noul = 0.82
+                if "delete" in instructions or "destructive" in instructions:
+                    noul = 0.91
+                elif "read-only" in instructions:
+                    noul = 0.18
+                payload = json.dumps(
+                    {
+                        "model": body.get("model", "julia1"),
+                        "answers": {
+                            "answer": {
+                                "type": "noul",
+                                "noul": noul,
+                            }
+                        },
+                    }
+                ).encode("utf-8")
         else:
             self.send_error(404)
             return
@@ -800,6 +877,42 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("context 5", formatted)
         self.assertEqual(mode, 0o600)
 
+    def test_risk_history_is_bounded_and_owner_private(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "risk.history.json"
+            for index in range(6):
+                crapsh.save_risk_turn(
+                    path,
+                    f"operation {index}",
+                    f"risk={index}",
+                    f"context {index}",
+                )
+            history = crapsh.load_risk_history(path)
+            formatted = crapsh.format_risk_history(history)
+            mode = path.stat().st_mode & 0o777
+        self.assertEqual(len(history), crapsh.RISK_HISTORY_LIMIT)
+        self.assertIn("operation 5", formatted)
+        self.assertIn("context 5", formatted)
+        self.assertEqual(mode, 0o600)
+
+    def test_triage_history_is_bounded_and_owner_private(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "triage.history.json"
+            for index in range(6):
+                crapsh.save_triage_turn(
+                    path,
+                    f"request {index}",
+                    f"triage={index}",
+                    f"context {index}",
+                )
+            history = crapsh.load_triage_history(path)
+            formatted = crapsh.format_triage_history(history)
+            mode = path.stat().st_mode & 0o777
+        self.assertEqual(len(history), crapsh.TRIAGE_HISTORY_LIMIT)
+        self.assertIn("request 5", formatted)
+        self.assertIn("context 5", formatted)
+        self.assertEqual(mode, 0o600)
+
     def test_gen_history_is_bounded_and_owner_private(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "gen.history.json"
@@ -874,6 +987,303 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(
             payload["questions"]["answer"]["type"],
             "noul",
+        )
+
+    def test_risk_parser_accepts_prompt_and_piped_context(self) -> None:
+        args = crapsh.build_parser().parse_args(
+            [
+                "risk",
+                "--cwd",
+                "/tmp/project",
+                "--operation",
+                "delete the build directory",
+                "--stdin-file",
+                "/tmp/context.txt",
+            ]
+        )
+        self.assertEqual(args.subcmd, "risk")
+        self.assertEqual(
+            args.operation,
+            "delete the build directory",
+        )
+        self.assertEqual(str(args.stdin_file), "/tmp/context.txt")
+
+    def test_build_risk_payload_is_choice(self) -> None:
+        payload = crapsh.build_risk_payload(
+            operation="rm -rf build",
+            cwd="/tmp/project",
+            piped_context="previous build output",
+            recent_risk="Q: grep TODO\nA: read_only",
+            last_cmd="git status",
+            exit_code=0,
+            git_status="M build",
+            history="git status",
+            output_tail="build directory",
+            last_digest="recent command digest",
+            model="kev08-q8",
+        )
+        self.assertEqual(
+            payload["questions"]["risk"]["type"],
+            "choice",
+        )
+        self.assertEqual(
+            set(payload["questions"]["risk"]["criteria"]),
+            {
+                "read_only",
+                "mutating",
+                "destructive",
+                "unclear",
+            },
+        )
+        self.assertIn("rm -rf build", payload["state"])
+        self.assertIn("/tmp/project", payload["state"])
+        self.assertIn("recent_risk:", payload["state"])
+        self.assertIn("previous build output", payload["state"])
+        self.assertIn("last_cmd: git status", payload["state"])
+        self.assertIn("exit_code: 0", payload["state"])
+        self.assertIn("git_status: M build", payload["state"])
+        self.assertEqual(payload["model"], "kev08-q8")
+
+    def test_parse_risk_response_rejects_invalid_values(self) -> None:
+        valid: dict[str, typing.Any] = {
+            "answers": {
+                "risk": {
+                    "type": "choice",
+                    "choice": "destructive",
+                    "probabilities": {
+                        "read_only": 0.02,
+                        "mutating": 0.05,
+                        "destructive": 0.91,
+                        "unclear": 0.02,
+                    },
+                    "confidence": 0.91,
+                }
+            }
+        }
+        choice, probabilities = crapsh.parse_risk_response(valid)
+        self.assertEqual(choice, "destructive")
+        self.assertEqual(probabilities["destructive"], 0.91)
+
+        invalid_payloads: list[dict[str, typing.Any]] = [
+            {},
+            {"answers": {}},
+            {
+                "answers": {
+                    "risk": {
+                        "type": "noul",
+                        "choice": "destructive",
+                    }
+                }
+            },
+            {
+                "answers": {
+                    "risk": {
+                        "type": "choice",
+                        "choice": "unknown",
+                        "probabilities": {},
+                    }
+                }
+            },
+        ]
+        for invalid in invalid_payloads:
+            with self.assertRaises(ValueError):
+                crapsh.parse_risk_response(invalid)
+
+    def test_local_risk_returns_choice_without_actions(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                {},
+                url,
+                "kev08-q8",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                stdin_file = pathlib.Path(tmp) / "risk.stdin.txt"
+                stdin_file.write_text(
+                    "The build directory is disposable.\n",
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    cwd="/tmp/project",
+                    operation="delete the build directory",
+                    stdin_file=stdin_file,
+                    conversation_file=None,
+                    last_cmd="git status",
+                    exit_code=0,
+                    git_status="M build",
+                    history="git status",
+                    output_tail="build directory",
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_risk(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0, buf.getvalue())
+        output = buf.getvalue().strip()
+        self.assertIn("risk: destructive", output)
+        self.assertIn("mutating", output)
+        self.assertNotIn("actions", output)
+        payload = MockOllamaHandler.last_payload
+        self.assertIn("delete the build directory", payload["state"])
+        self.assertIn("The build directory is disposable.", payload["state"])
+        self.assertIn("last_cmd: git status", payload["state"])
+        self.assertEqual(
+            payload["questions"]["risk"]["type"],
+            "choice",
+        )
+
+    def test_triage_parser_accepts_prompt_and_piped_context(self) -> None:
+        args = crapsh.build_parser().parse_args(
+            [
+                "triage",
+                "--cwd",
+                "/tmp/project",
+                "--request",
+                "find TODO comments",
+                "--stdin-file",
+                "/tmp/context.txt",
+            ]
+        )
+        self.assertEqual(args.subcmd, "triage")
+        self.assertEqual(args.request, "find TODO comments")
+        self.assertEqual(str(args.stdin_file), "/tmp/context.txt")
+
+    def test_build_triage_payload_is_choice(self) -> None:
+        payload = crapsh.build_triage_payload(
+            request="find TODO comments",
+            cwd="/tmp/project",
+            piped_context="rg TODO src/",
+            recent_triage="Q: write parser\nA: code_generation",
+            last_cmd="git status",
+            exit_code=0,
+            git_status="M src/main.py",
+            history="git status",
+            output_tail="M src/main.py",
+            last_digest="recent command digest",
+            model="kev08-q8",
+        )
+        self.assertEqual(
+            payload["questions"]["triage"]["type"],
+            "choice",
+        )
+        self.assertEqual(
+            set(payload["questions"]["triage"]["criteria"]),
+            {
+                "file_search",
+                "shell_command",
+                "qa",
+                "plan",
+                "code_generation",
+                "explanation",
+            },
+        )
+        self.assertIn("find TODO comments", payload["state"])
+        self.assertIn("recent_triage:", payload["state"])
+        self.assertIn("rg TODO src/", payload["state"])
+        self.assertIn("git_status: M src/main.py", payload["state"])
+        self.assertEqual(payload["model"], "kev08-q8")
+
+    def test_parse_triage_response_rejects_invalid_values(self) -> None:
+        valid: dict[str, typing.Any] = {
+            "answers": {
+                "triage": {
+                    "type": "choice",
+                    "choice": "file_search",
+                    "probabilities": {
+                        "file_search": 0.88,
+                        "shell_command": 0.03,
+                        "qa": 0.05,
+                        "plan": 0.02,
+                        "code_generation": 0.01,
+                        "explanation": 0.01,
+                    },
+                    "confidence": 0.88,
+                }
+            }
+        }
+        choice, probabilities = crapsh.parse_triage_response(valid)
+        self.assertEqual(choice, "file_search")
+        self.assertEqual(probabilities["file_search"], 0.88)
+
+        invalid_payloads: list[dict[str, typing.Any]] = [
+            {},
+            {"answers": {}},
+            {
+                "answers": {
+                    "triage": {
+                        "type": "noul",
+                        "choice": "file_search",
+                    }
+                }
+            },
+            {
+                "answers": {
+                    "triage": {
+                        "type": "choice",
+                        "choice": "unknown",
+                        "probabilities": {},
+                    }
+                }
+            },
+        ]
+        for invalid in invalid_payloads:
+            with self.assertRaises(ValueError):
+                crapsh.parse_triage_response(invalid)
+
+    def test_local_triage_returns_choice_without_actions(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                {},
+                url,
+                "kev08-q8",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                stdin_file = pathlib.Path(tmp) / "triage.stdin.txt"
+                stdin_file.write_text(
+                    "TODO items appear in src/.\n",
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    cwd="/tmp/project",
+                    request="find TODO comments",
+                    stdin_file=stdin_file,
+                    conversation_file=None,
+                    last_cmd="rg TODO src/",
+                    exit_code=0,
+                    git_status="M src/main.py",
+                    history="rg TODO src/",
+                    output_tail="TODO: fix parser",
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_triage(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0, buf.getvalue())
+        output = buf.getvalue().strip()
+        self.assertIn("triage: file_search", output)
+        self.assertIn("qa", output)
+        self.assertNotIn("actions", output)
+        payload = MockOllamaHandler.last_payload
+        self.assertIn("find TODO comments", payload["state"])
+        self.assertIn("TODO items appear in src/", payload["state"])
+        self.assertEqual(
+            payload["questions"]["triage"]["type"],
+            "choice",
         )
 
     def test_gen_parser_accepts_prompt_and_piped_context(self) -> None:
@@ -1435,6 +1845,8 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("| ask", source_text)
         self.assertIn("| gen", source_text)
         self.assertIn("| maybe", source_text)
+        self.assertIn("| risk", source_text)
+        self.assertIn("| triage", source_text)
         self.assertIn("| plan", source_text)
         self.assertIn("| qa", source_text)
 
@@ -1449,6 +1861,10 @@ class TestCrapshUnit(unittest.TestCase):
             'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
             "'cat a |maybe \\\"is this read-only?\\\"')\"\n"
             'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
+            "'git diff |risk \\\"delete this diff\\\"')\"\n"
+            'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
+            "'rg TODO src/ |triage \\\"find TODO comments\\\"')\"\n"
+            'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
             "'echo \"a|ask b\"')\"\n"
         )
         proc = subprocess.run(
@@ -1462,6 +1878,14 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn('cat a | gen \\"implement a parser\\"', lines)
         self.assertIn(
             'cat a | maybe \\"is this read-only?\\"',
+            lines,
+        )
+        self.assertIn(
+            'git diff | risk \\"delete this diff\\"',
+            lines,
+        )
+        self.assertIn(
+            'rg TODO src/ | triage \\"find TODO comments\\"',
             lines,
         )
         self.assertIn('echo "a|ask b"', lines)
@@ -2004,6 +2428,100 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("maybe.history.", arguments)
         self.assertEqual(piped, "This command only greps files.\n")
 
+    def test_zsh_risk_alias_prints_choice_without_actions(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            piped_marker = pathlib.Path(tmp) / "piped.txt"
+            args_marker = pathlib.Path(tmp) / "args.txt"
+            fake_client.write_text(
+                (
+                    'import pathlib\n'
+                    'import sys\n'
+                    f'open("{args_marker}", "w").write(" ".join(sys.argv[1:]))\n'
+                    'stdin_file = pathlib.Path('
+                    'sys.argv[sys.argv.index("--stdin-file") + 1])\n'
+                    f'open("{piped_marker}", "w").write(stdin_file.read_text())\n'
+                    'print("risk: destructive  destructive=91%  mutating=5%  read_only=2%  unclear=2%")\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'printf "The build directory is disposable.\\n" '
+                '| risk "delete the build directory"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            arguments = args_marker.read_text(encoding="utf-8")
+            piped = piped_marker.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("risk: destructive", proc.stdout)
+        self.assertNotIn("QUEUED=", proc.stdout)
+        self.assertNotIn('"actions"', proc.stdout)
+        self.assertIn("risk --cwd", arguments)
+        self.assertIn(
+            "--operation delete the build directory",
+            arguments,
+        )
+        self.assertIn("--conversation-file", arguments)
+        self.assertIn("risk.history.", arguments)
+        self.assertEqual(piped, "The build directory is disposable.\n")
+
+    def test_zsh_triage_alias_prints_choice_without_actions(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            piped_marker = pathlib.Path(tmp) / "piped.txt"
+            args_marker = pathlib.Path(tmp) / "args.txt"
+            fake_client.write_text(
+                (
+                    'import pathlib\n'
+                    'import sys\n'
+                    f'open("{args_marker}", "w").write(" ".join(sys.argv[1:]))\n'
+                    'stdin_file = pathlib.Path('
+                    'sys.argv[sys.argv.index("--stdin-file") + 1])\n'
+                    f'open("{piped_marker}", "w").write(stdin_file.read_text())\n'
+                    'print("triage: file_search  file_search=88%  qa=5%  shell_command=3%  plan=2%  code_generation=1%  explanation=1%")\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'printf "TODO items appear in src/.\\n" '
+                '| triage "find TODO comments"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            arguments = args_marker.read_text(encoding="utf-8")
+            piped = piped_marker.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("triage: file_search", proc.stdout)
+        self.assertNotIn("QUEUED=", proc.stdout)
+        self.assertNotIn('"actions"', proc.stdout)
+        self.assertIn("triage --cwd", arguments)
+        self.assertIn(
+            "--request find TODO comments",
+            arguments,
+        )
+        self.assertIn("--conversation-file", arguments)
+        self.assertIn("triage.history.", arguments)
+        self.assertEqual(piped, "TODO items appear in src/.\n")
+
     def test_zsh_gen_alias_returns_code_and_forwards_piped_context(
         self,
     ) -> None:
@@ -2098,7 +2616,7 @@ class TestCrapshUnit(unittest.TestCase):
     def test_interactive_qa_is_denylisted(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         source_text = zsh_file.read_text(encoding="utf-8")
-        self.assertIn("plan ask gen maybe model qa", source_text)
+        self.assertIn("plan ask gen maybe risk triage model qa", source_text)
         self.assertIn("_CRAPSH_PREVIOUS_OUTPUT_FILE", source_text)
 
     def test_zsh_model_alias_queues_explicit_restart(self) -> None:
@@ -2330,7 +2848,7 @@ class TestCrapshUnit(unittest.TestCase):
         code = (
             f'source "{zsh_file}"\n'
             '_CRAPSH_LAST_CMD="git status"\n'
-            'for command in plan ask gen maybe model qa "git status"; do\n'
+            'for command in plan ask gen maybe risk triage model qa "git status"; do\n'
             '  _CRAPSH_OUTPUT_FILE=""\n'
             '  _crapsh_preexec "$command"\n'
             '  printf "%s:%s:%s\\n" "$command" '
@@ -2347,6 +2865,8 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("ask::git status\n", proc.stdout)
         self.assertIn("gen::git status\n", proc.stdout)
         self.assertIn("maybe::git status\n", proc.stdout)
+        self.assertIn("risk::git status\n", proc.stdout)
+        self.assertIn("triage::git status\n", proc.stdout)
         self.assertIn("model::git status\n", proc.stdout)
         self.assertIn("qa::git status\n", proc.stdout)
         self.assertIn("git status:", proc.stdout)

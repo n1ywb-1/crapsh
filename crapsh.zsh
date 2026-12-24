@@ -34,7 +34,7 @@ mkdir -p "$CRAPSH_STATE_DIR"
 # Commands we never capture: interactive, privileged, remote, or interpreter-heavy.
 typeset -ga CRAPSH_DENYLIST=(
   vim nano nvim vi emacs pico less more most man
-  plan ask gen maybe model qa
+  plan ask gen maybe risk triage model qa
   top htop btop iotop glances watch
   screen tmux crontab
   sudo su doas pkexec visudo passwd chage
@@ -245,6 +245,20 @@ _crapsh_normalize_pipe_aliases() {
         if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
           output+="| maybe"
           (( index += 5 ))
+          continue
+        fi
+      elif [[ "$next" == "r" && "${text[index+2]}" == "i" && "${text[index+3]}" == "s" && "${text[index+4]}" == "k" ]]; then
+        local following="${text[index+5]}"
+        if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
+          output+="| risk"
+          (( index += 4 ))
+          continue
+        fi
+      elif [[ "$next" == "t" && "${text[index+2]}" == "r" && "${text[index+3]}" == "i" && "${text[index+4]}" == "a" && "${text[index+5]}" == "g" && "${text[index+6]}" == "e" ]]; then
+        local following="${text[index+7]}"
+        if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
+          output+="| triage"
+          (( index += 6 ))
           continue
         fi
       elif [[ "$next" == "p" && "${text[index+2]}" == "l" && "${text[index+3]}" == "a" && "${text[index+4]}" == "n" ]]; then
@@ -605,6 +619,106 @@ maybe() {
     cat -- "$maybe_output"
   fi
   rm -f -- "$maybe_output"
+  [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+  return $spinner_rc
+}
+
+risk() {
+  (( $# > 0 )) || {
+    print -u2 "usage: risk operation... | risk operation..."
+    return 2
+  }
+
+  local conversation_file="${CRAPSH_STATE_DIR}/risk.history.$$.json"
+  local operation="$*"
+  local piped_context_file=""
+  local -a stdin_args=()
+  if [[ ! -t 0 ]]; then
+    piped_context_file="${CRAPSH_STATE_DIR}/risk.stdin.$$.txt"
+    cat > "$piped_context_file"
+    if [[ -s "$piped_context_file" ]]; then
+      stdin_args=(--stdin-file "$piped_context_file")
+    else
+      rm -f -- "$piped_context_file"
+      piped_context_file=""
+    fi
+  fi
+  local git_st=""
+  git_st="$(git status -s 2>/dev/null | head -n 10)"
+  local history_text=""
+  history_text="$(fc -ln -10 2>/dev/null)"
+  local output_tail=""
+  if [[ -n "$_CRAPSH_PREVIOUS_OUTPUT_FILE" && -s "$_CRAPSH_PREVIOUS_OUTPUT_FILE" ]]; then
+    output_tail="$(tail -n 40 "$_CRAPSH_PREVIOUS_OUTPUT_FILE" 2>/dev/null)"
+  fi
+
+  local risk_output="${CRAPSH_STATE_DIR}/risk.$$.out"
+  _crapsh_run_spinner "$risk_output" "crapsh: assessing risk" \
+    python3 "$CRAPSH_PY" risk \
+    --cwd "$PWD" \
+    --operation "$operation" \
+    --conversation-file "$conversation_file" \
+    --last-cmd "$_CRAPSH_PREVIOUS_CMD" \
+    --exit-code "$_CRAPSH_PREVIOUS_EXIT" \
+    --git-status "$git_st" \
+    --history "$history_text" \
+    --output-tail "$output_tail" \
+    "${stdin_args[@]}"
+  local spinner_rc=$?
+  if (( spinner_rc == 0 )) && [[ -s "$risk_output" ]]; then
+    cat -- "$risk_output"
+  fi
+  rm -f -- "$risk_output"
+  [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+  return $spinner_rc
+}
+
+triage() {
+  (( $# > 0 )) || {
+    print -u2 "usage: triage request... | triage request..."
+    return 2
+  }
+
+  local conversation_file="${CRAPSH_STATE_DIR}/triage.history.$$.json"
+  local request="$*"
+  local piped_context_file=""
+  local -a stdin_args=()
+  if [[ ! -t 0 ]]; then
+    piped_context_file="${CRAPSH_STATE_DIR}/triage.stdin.$$.txt"
+    cat > "$piped_context_file"
+    if [[ -s "$piped_context_file" ]]; then
+      stdin_args=(--stdin-file "$piped_context_file")
+    else
+      rm -f -- "$piped_context_file"
+      piped_context_file=""
+    fi
+  fi
+  local git_st=""
+  git_st="$(git status -s 2>/dev/null | head -n 10)"
+  local history_text=""
+  history_text="$(fc -ln -10 2>/dev/null)"
+  local output_tail=""
+  if [[ -n "$_CRAPSH_PREVIOUS_OUTPUT_FILE" && -s "$_CRAPSH_PREVIOUS_OUTPUT_FILE" ]]; then
+    output_tail="$(tail -n 40 "$_CRAPSH_PREVIOUS_OUTPUT_FILE" 2>/dev/null)"
+  fi
+
+  local triage_output="${CRAPSH_STATE_DIR}/triage.$$.out"
+  _crapsh_run_spinner "$triage_output" "crapsh: triaging" \
+    python3 "$CRAPSH_PY" triage \
+    --cwd "$PWD" \
+    --request "$request" \
+    --conversation-file "$conversation_file" \
+    --last-cmd "$_CRAPSH_PREVIOUS_CMD" \
+    --exit-code "$_CRAPSH_PREVIOUS_EXIT" \
+    --git-status "$git_st" \
+    --history "$history_text" \
+    --output-tail "$output_tail" \
+    "${stdin_args[@]}"
+  local spinner_rc=$?
+  if (( spinner_rc == 0 )) && [[ -s "$triage_output" ]]; then
+    cat -- "$triage_output"
+  fi
+  rm -f -- "$triage_output"
   [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
   return $spinner_rc
 }
