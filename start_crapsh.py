@@ -52,7 +52,7 @@ BUILT_IN = {
     "context_gauge": "true",
     "context_timeout": "0.3",
     "context_max": "32768",
-    "menu_max_tokens": "192",
+    "menu_max_tokens": "512",
     "warm_on_start": "true",
     "warm_timeout": "30",
 }

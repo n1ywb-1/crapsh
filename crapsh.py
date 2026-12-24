@@ -43,7 +43,7 @@ QA_FILE_CONTEXT_MAX_CHARS = 30000
 QA_PIPED_CONTEXT_MAX_CHARS = 24000
 QA_MAX_FILES = 20
 MENU_CANDIDATE_LIMIT = 4
-MENU_DEFAULT_MAX_TOKENS = 192
+MENU_DEFAULT_MAX_TOKENS = 512
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3122,8 +3122,10 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
     system = (
         "You are a concise Unix shell planner. Return ONLY JSON: "
         '{"actions": [{"label": "short label", "cmd": "shell command"}]}. '
-        "Include at most 4 likely next actions, with no duplicates, fences, "
-        "prose, or explanatory fields."
+        "Include at most 3 likely next actions, with no duplicates, fences, "
+        "prose, or explanatory fields. Keep each label to four words or fewer "
+        "and each command to 120 characters or fewer. Prefer cwd-relative "
+        "commands and do not include temporary-path experiments."
     )
     if request:
         system += (
@@ -3134,6 +3136,12 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
             "commands; prefer safe configuration or read-only commands. "
             "Resolve ambiguous scope to the current repository/cwd and never "
             "choose global or system-wide options unless explicitly requested."
+            " For `.gitignore` requests, append narrowly scoped entries to "
+            "the current repository `.gitignore`; never replace the file with "
+            "`>` or emit a multiline file-content block as a command. If the "
+            "request contains `gitignore` or `git ignore`, prefer short "
+            "`grep -qxF` plus `printf` append commands that avoid duplicate "
+            "entries."
         )
     history = str(getattr(args, "history", "")).strip() or "(none)"
     output_tail = str(getattr(args, "output_tail", "")).strip() or "(none)"

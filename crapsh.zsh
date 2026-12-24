@@ -456,8 +456,31 @@ _crapsh_interrupt_widget() {
 _crapsh_choose_plan_action() {
   local plan_json="$1"
   local menu
-  menu="$(printf "%s" "$plan_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print("%s :: %s" % (a.get("label", "action"), a.get("cmd", ""))) for a in d.get("actions", [])]')"
+  menu="$(printf "%s" "$plan_json" | python3 -c '
+import json
+import sys
+
+try:
+    data = json.load(sys.stdin)
+except (json.JSONDecodeError, UnicodeDecodeError):
+    raise SystemExit(2)
+actions = data.get("actions") if isinstance(data, dict) else None
+if not isinstance(actions, list):
+    raise SystemExit(2)
+for action in actions[:4]:
+    if not isinstance(action, dict):
+        continue
+    label = str(action.get("label", "action")).strip()
+    command = str(action.get("cmd", "")).strip()
+    if command:
+        print("%s :: %s" % (label or "action", command))
+' 2>/dev/null)"
+  local parse_rc=$?
   REPLY=""
+  if (( parse_rc != 0 )); then
+    print -u2 "[crapsh] Invalid planner response"
+    return 1
+  fi
   if [[ -z "$menu" ]]; then
     return 1
   fi

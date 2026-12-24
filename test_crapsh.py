@@ -1143,6 +1143,10 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("active request is primary", system.lower())
         self.assertIn("do not turn ignore", system.lower())
         self.assertIn("one to three", system.lower())
+        self.assertIn("120 characters", system.lower())
+        self.assertIn("cwd-relative", system.lower())
+        self.assertIn("never replace", system.lower())
+        self.assertIn("append narrowly scoped", system.lower())
 
     def test_local_ask_returns_answer_and_command_choices(self) -> None:
         server, url = start_mock_server()
@@ -2735,7 +2739,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_CONTEXT_GAUGE"], "1")
         self.assertEqual(env["CRAPSH_CONTEXT_TIMEOUT"], "0.3")
         self.assertEqual(env["CRAPSH_CONTEXT_MAX"], "32768")
-        self.assertEqual(env["CRAPSH_MENU_MAX_TOKENS"], "192")
+        self.assertEqual(env["CRAPSH_MENU_MAX_TOKENS"], "512")
         self.assertEqual(env["CRAPSH_WARM_ON_START"], "1")
         self.assertEqual(env["CRAPSH_WARM_TIMEOUT"], "30")
 
@@ -3011,6 +3015,25 @@ class TestCrapshUnit(unittest.TestCase):
                 marker.read_text(encoding="utf-8"),
                 "show staged files",
             )
+
+    def test_zsh_plan_action_parser_rejects_partial_json(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        code = (
+            f'source "{zsh_file}"\n'
+            'BUFFER="add standard python git ignores"\n'
+            '_crapsh_choose_plan_action '
+            '\'{"node":"none","reason":"Unterminated string starting at"}\'\n'
+            'printf "REPLY=%s\\n" "$REPLY"\n'
+        )
+        proc = subprocess.run(
+            ["zsh", "-f", "-c", code],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[crapsh] Invalid planner response", proc.stderr)
+        self.assertIn("REPLY=", proc.stdout)
+        self.assertNotIn("Unterminated string", proc.stderr)
 
     def test_zsh_planner_reports_failure_without_raw_json(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

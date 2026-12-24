@@ -89,15 +89,15 @@ export CRAPSH_ASK_MODEL=qwen-ask
 export CRAPSH_GEN_MODEL=qwen-gen
 export CRAPSH_SYSTEM1_URL=http://127.0.0.1:8083
 export CRAPSH_SYSTEM1_MODEL=julia1
-export CRAPSH_MENU_MAX_TOKENS=192
+export CRAPSH_MENU_MAX_TOKENS=512
 export CRAPSH_WARM_ON_START=1
 export CRAPSH_WARM_TIMEOUT=30
 ```
 
 `CRAPSH_MENU_MAX_TOKENS` bounds next-action and ask-menu generation. It must
-be an integer from 16 through 512. The default is 192. Live 35B Lemur tests
-showed lower token bounds could truncate menu JSON; the richer ask and typed
-command-intent paths use 192 for headroom.
+be an integer from 16 through 512. The default is 512. Live 35B Lemur tests
+showed lower token bounds could truncate menu JSON; `.gitignore` and richer
+typed command-intent paths use the larger headroom.
 
 `CRAPSH_WARM_ON_START=1` sends one tiny background chat probe when the
 `start_crapsh.py` launcher starts Zsh. It is not retriggered merely because
