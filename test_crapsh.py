@@ -392,9 +392,12 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertFalse(profiles[0].active)
         self.assertTrue(profiles[1].active)
         self.assertTrue(profiles[0].available)
-        self.assertIn("--config", profiles[1].restart_command)
-        self.assertIn("restart --execute", profiles[1].restart_command)
-        self.assertNotIn("--config", profiles[0].restart_command)
+        self.assertIn("/usr/local/sbin/ikllamaactivate", profiles[1].restart_command)
+        self.assertIn("--profile trial-model --execute", profiles[1].restart_command)
+        self.assertIn("/usr/local/sbin/ikllamaactivate", profiles[0].restart_command)
+        self.assertIn("--profile default-model --execute", profiles[0].restart_command)
+        self.assertNotIn("sudo", profiles[1].restart_command)
+        self.assertNotIn("sudo", profiles[0].restart_command)
 
     def test_active_model_discovery_reads_openai_model_list(self) -> None:
         server, url = start_mock_server()
@@ -1349,6 +1352,40 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(
             "QUEUED=python3 lifecycle.py restart --execute",
+            proc.stdout,
+        )
+
+    def test_zsh_ikllama_start_stop_functions_exist(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        code = (
+            f'source "{zsh_file}"\n'
+            'whence -v ikllama-start\n'
+            'whence -f ikllama-start\n'
+            'whence -v ikllama-stop\n'
+            'whence -f ikllama-stop\n'
+            'whence -v ikllama-status\n'
+            'whence -f ikllama-status\n'
+        )
+        proc = subprocess.run(
+            ["zsh", "-f", "-c", code],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(
+            "ikllama-start is a shell function",
+            proc.stdout,
+        )
+        self.assertIn(
+            "/usr/local/sbin/ikllamaactivate",
+            proc.stdout,
+        )
+        self.assertIn(
+            "ikllama-stop is a shell function",
+            proc.stdout,
+        )
+        self.assertIn(
+            "ikllama-status is a shell function",
             proc.stdout,
         )
 

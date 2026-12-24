@@ -411,6 +411,25 @@ plan() {
     --initial "$initial"
 }
 
+ikllama-start() {
+  local profile="${1:-qwen4-swift-iq4-xs}"
+  /usr/local/sbin/ikllamaactivate \
+    --start \
+    --profile "$profile" \
+    --execute
+}
+
+ikllama-stop() {
+  /usr/local/sbin/ikllamaactivate --stop --execute
+}
+
+ikllama-status() {
+  systemctl status --no-pager \
+    ikllama@qwen4-swift-iq4-xs.service \
+    ikllama@qwen35-9b-q4km.service \
+    ikllama@qwen35-4b-q4km.service
+}
+
 model() {
   local lifecycle="${CRAPSH_IKLLAMA_LIFECYCLE:-/home/jeff/home-lan/scripts/ikllamalifecycle.py}"
   local config_dir="${CRAPSH_IKLLAMA_CONFIG_DIR:-/home/jeff/home-lan/config}"

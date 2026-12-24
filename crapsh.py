@@ -101,14 +101,9 @@ def discover_model_profiles(
         model = pathlib.Path(model_text).expanduser()
         if not model.is_absolute():
             model = (config.parent / model).resolve()
-        config_argument = (
-            ""
-            if config == default_config
-            else f" --config {shlex.quote(str(config))}"
-        )
         command = (
-            f"python3 {shlex.quote(lifecycle_script)}"
-            f"{config_argument} restart --execute"
+            "/usr/local/sbin/ikllamaactivate"
+            f" --profile {shlex.quote(alias)} --execute"
         )
         profiles.append(
             ModelProfile(

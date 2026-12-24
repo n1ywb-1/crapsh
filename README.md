@@ -119,17 +119,30 @@ is shown with `*`; missing model files are shown as `[missing GGUF]`.
 
 ik_llama exposes only the model loaded when the server starts. It does not
 hot-swap models. Selecting another verified profile queues, but does not run,
-the exact lifecycle restart command, for example:
+the exact systemd activation command. Lemur runs the default profile as a
+systemd template service for `nobody:nogroup`. Direct administration is
+available to the `ikllama-admin` Unix group without a password:
 
 ```sh
-python3 /home/jeff/home-lan/scripts/ikllamalifecycle.py \
-  --config /home/jeff/home-lan/config/ikllama-lifecycle-qwen35-9b.ini \
-  restart --execute
+ikllama-status
+ikllama-start qwen35-9b-q4km
+ikllama-stop
 ```
 
-Review the queued command and press Enter to perform the restart. `model`
-therefore supports selection without an implicit stop/restart or background
-server mutation. Override discovery paths with:
+Omitting the argument to `ikllama-start` starts the measured default profile
+`qwen4-swift-iq4-xs`. Selecting a profile from `model` queues the root-owned
+`/usr/local/sbin/ikllamaactivate` helper without `sudo` or an interactive
+password:
+
+```sh
+/usr/local/sbin/ikllamaactivate \
+  --profile qwen35-9b-q4km \
+  --execute
+```
+
+The helper stops all known ik_llama template instances and starts only the
+selected profile. A new login session is required after first-time group
+membership is added. Override discovery paths with:
 
 - `CRAPSH_IKLLAMA_CONFIG_DIR`
 - `CRAPSH_IKLLAMA_LIFECYCLE`
