@@ -32,6 +32,8 @@ local active = false
 local frame = 1
 local spinner = { "-", "\\", "|", "/" }
 local debounce = nil
+local MAX_CONTEXT_BEFORE = 5
+local MAX_CONTEXT_AFTER = 5
 
 local function is_comment(text)
   return text:match("^%s*#") ~= nil
@@ -43,6 +45,34 @@ local function command_lines()
     lines = {}
   end
   return lines
+end
+
+local function build_script_context(index)
+  local natural = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
+  local commands = command_lines()
+  local context = {}
+  local title = natural[1] or ""
+  if is_comment(title) then
+    context[#context + 1] = "script title: " .. title
+  end
+
+  local start = math.max(1, index - MAX_CONTEXT_BEFORE)
+  local finish = math.min(#natural, index + MAX_CONTEXT_AFTER)
+  for line_index = start, finish do
+    if line_index == index then
+      goto continue
+    end
+    local natural_line = natural[line_index] or ""
+    local command_line = commands[line_index] or ""
+    if not natural_line:match("^%s*$") then
+      context[#context + 1] = "natural: " .. natural_line
+    end
+    if command_line ~= "" then
+      context[#context + 1] = "command: " .. command_line
+    end
+    ::continue::
+  end
+  return table.concat(context, "\n")
 end
 
 local function set_command(index, command)
@@ -95,6 +125,8 @@ process_next = function()
     plan_cwd,
     "--natural-line",
     task.text,
+    "--script-context",
+    build_script_context(task.index),
   }, {
     stdout_buffered = true,
     stderr_buffered = true,

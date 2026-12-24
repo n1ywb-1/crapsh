@@ -737,15 +737,27 @@ def clean_ask_actions(parsed: object) -> list[dict[str, str]]:
     return unique
 
 
-def translate_plan_line(node: Node, natural_line: str, cwd: str) -> str:
+def translate_plan_line(
+    node: Node,
+    natural_line: str,
+    cwd: str,
+    script_context: str = "",
+) -> str:
     """Translate one natural-language plan line into a shell command."""
     system = (
         "You are a shell line translator. Convert one natural-language plan "
         "line into exactly one safe, correct Unix shell command. Output ONLY "
         "the command, without fences or explanation. Preserve the user's "
-        "intent and use the supplied current directory."
+        "intent, use the supplied current directory, and use the preceding "
+        "script title/natural lines/translated commands to keep the script "
+        "coherent. Do not repeat an earlier command."
     )
-    prompt = f"cwd: {cwd}\nnatural_line: {natural_line}"
+    context = script_context.strip() or "(none)"
+    prompt = (
+        f"cwd: {cwd}\n"
+        f"script_context:\n{context}\n"
+        f"natural_line: {natural_line}"
+    )
     raw, _ = generate_local(
         node,
         prompt,
@@ -754,6 +766,7 @@ def translate_plan_line(node: Node, natural_line: str, cwd: str) -> str:
         routing_context={
             "cwd": cwd,
             "natural_line": natural_line,
+            "script_context": context,
         },
     )
     lines = [
@@ -879,6 +892,7 @@ def cmd_translate_plan_line(node: Node, args: argparse.Namespace) -> int:
             node,
             args.natural_line,
             args.cwd,
+            getattr(args, "script_context", ""),
         )
     except RuntimeError as error:
         print(str(error), file=sys.stderr)
@@ -1060,6 +1074,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan_line = sub.add_parser("planline")
     p_plan_line.add_argument("--cwd", default=".")
     p_plan_line.add_argument("--natural-line", required=True)
+    p_plan_line.add_argument("--script-context", default="")
     sub.choices["tui"].add_argument(
         "--force-tui",
         action="store_true",

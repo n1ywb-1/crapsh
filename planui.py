@@ -35,14 +35,17 @@ def create_session(
     natural = session_dir / "natural.txt"
     command = session_dir / "command.zsh"
     action = session_dir / "action"
+    lines = list(initial)
+    if not lines or not lines[0].lstrip().startswith("#"):
+        lines = ["# ", *lines]
     natural.write_text(
-        "\n".join(initial or [""]) + "\n",
+        "\n".join(lines) + "\n",
         encoding="utf-8",
     )
     command.write_text(
         "\n".join(
             line if line.lstrip().startswith("#") else ""
-            for line in (initial or [""])
+            for line in lines
         )
         + "\n",
         encoding="utf-8",

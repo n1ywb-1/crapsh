@@ -603,6 +603,24 @@ class TestCrapshUnit(unittest.TestCase):
             finally:
                 shutil.rmtree(session_dir)
 
+    def test_plan_without_arguments_starts_with_blank_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            session_dir, files = planui.create_session(
+                pathlib.Path(tmp),
+                [""],
+            )
+            try:
+                self.assertEqual(
+                    files.natural.read_text(encoding="utf-8"),
+                    "# \n\n",
+                )
+                self.assertEqual(
+                    files.command.read_text(encoding="utf-8"),
+                    "# \n\n",
+                )
+            finally:
+                shutil.rmtree(session_dir)
+
     def test_plan_nvim_script_queues_changes_and_has_controls(self) -> None:
         script = pathlib.Path(__file__).with_name(
             "plan_nvim.lua"
@@ -621,6 +639,21 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("#!/usr/bin/env zsh", script)
         self.assertIn("job <= 0", script)
         self.assertIn("for index, text in ipairs(previous)", script)
+        self.assertIn('"--script-context"', script)
+        self.assertIn("build_script_context", script)
+
+    def test_plan_script_context_is_bounded_and_excludes_current_line(
+        self,
+    ) -> None:
+        script = pathlib.Path(__file__).with_name(
+            "plan_nvim.lua"
+        ).read_text(encoding="utf-8")
+        self.assertIn("MAX_CONTEXT_BEFORE = 5", script)
+        self.assertIn("MAX_CONTEXT_AFTER = 5", script)
+        self.assertIn("index + MAX_CONTEXT_AFTER", script)
+        self.assertIn("script title", script)
+        self.assertIn('context[#context + 1] = "natural: "', script)
+        self.assertIn('context[#context + 1] = "command: "', script)
 
     def test_plan_nvim_script_loads_headless(self) -> None:
         nvim = shutil.which("nvim")
@@ -750,6 +783,8 @@ class TestCrapshUnit(unittest.TestCase):
             routing["context"]["natural_line"],
             "list files in this directory",
         )
+        self.assertIn("script_context", routing["context"])
+        self.assertEqual(routing["context"]["script_context"], "(none)")
 
     def test_no_cluster_env_in_launcher(self) -> None:
         env = start_crapsh.build_environment({})

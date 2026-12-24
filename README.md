@@ -136,7 +136,8 @@ plan "list large files"
 
 Any arguments passed to `plan` become a comment on the first line in both
 panes. Lines beginning with `#` (including indented comments) are copied to
-the command pane without translation or inference.
+the command pane without translation or inference. With no arguments, line
+one starts as an empty `# ` title for the script.
 
 Type one natural-language step per line. Press Enter to queue that line and
 continue writing the next step immediately. If a line is edited, the new
@@ -145,6 +146,11 @@ order through Neovim background jobs, with a spinner and queue count in the
 right-window title, while natural-language text remains editable on the left
 and shell commands appear on the right. The existing Neovim CodeCompanion and
 local-AI configuration remains available for edits.
+
+Each translation receives the script title and up to five preceding plus five
+trailing natural-language lines with any current translated commands. The
+current line is kept separate, so surrounding steps can remain coherent
+without sending an unbounded script to the model.
 
 Stale translations are ignored when a line changes again. No command is
 executed while translating or editing.
