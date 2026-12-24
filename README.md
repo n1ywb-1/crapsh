@@ -261,10 +261,17 @@ Set `CRAPSH_PLAN_AFTER_COMMAND=1` or
 `plan_after_command = true` to print a short plan after every command.
 This is opt-in and sequential.
 
+Pressing Enter on a blank or whitespace-only prompt is ignored before capture
+or inference setup. It does not run failed-command, summary, or planning
+requests.
+
 ### Idle-plan mode
 
 Set `CRAPSH_IDLE_PLAN=1` and `CRAPSH_IDLE_TIMEOUT=120` to generate suggestions
 after the shell has been idle for 120 seconds.
+
+An explicitly enabled idle-plan timer is the exception: it may request
+suggestions after the idle interval without an Enter submission.
 
 - Idle mode prints suggestions only; it never executes commands.
 - Typing cancels a pending idle plan.

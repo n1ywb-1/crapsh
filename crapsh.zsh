@@ -60,7 +60,7 @@ _crapsh_should_capture() {
   local command_text="${1:-}"
   local -a words
   words=(${=command_text})
-  (( ${#words} == 0 )) && return 0
+  (( ${#words} == 0 )) && return 1
 
   while (( ${#words} > 0 )) && [[ "${words[1]}" == *=* ]]; do
     shift words
@@ -73,6 +73,8 @@ _crapsh_should_capture() {
 }
 
 _crapsh_preexec() {
+  local command_text="${1:-}"
+  [[ -n "${command_text//[[:space:]]/}" ]] || return 0
   _CRAPSH_LAST_CMD="$1"
   _CRAPSH_STDERR_FILE=""
   _CRAPSH_OUTPUT_FILE=""

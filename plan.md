@@ -23,6 +23,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - optional plan-after-command mode
 - optional sf-after-command mode
 - optional idle-plan mode
+- blank-command suppression before capture or inference
 - animated ZLE waiting status and quiet background subprocess monitoring
 - verified planner/completion result handoff to the active ZLE buffer
 - Ctrl+C cancellation for active planner and completion subprocesses

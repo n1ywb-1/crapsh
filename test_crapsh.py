@@ -1331,6 +1331,72 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("PREVIOUS=printf test", proc.stdout)
 
+    def test_blank_preexec_does_not_trigger_or_clear_context(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "inference-called"
+            fake_python = pathlib.Path(tmp) / "python3"
+            fake_python.write_text(
+                f'#!/usr/bin/python3\n'
+                f'open("{marker}", "w").write("called")\n',
+                encoding="utf-8",
+            )
+            fake_python.chmod(0o700)
+            code = (
+                f'export PATH="{tmp}:$PATH"\n'
+                f'source "{zsh_file}"\n'
+                f'export CRAPSH_STATE_DIR="{tmp}"\n'
+                'export CRAPSH_PLAN_AFTER_COMMAND=1\n'
+                'export CRAPSH_SF_AFTER_COMMAND=1\n'
+                '_CRAPSH_LAST_CMD="git status"\n'
+                '_crapsh_preexec "   "\n'
+                'printf "LAST=%s\\nOUTPUT=%s\\n" '
+                '"$_CRAPSH_LAST_CMD" "$_CRAPSH_OUTPUT_FILE"\n'
+                '_crapsh_precmd\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("LAST=git status", proc.stdout)
+        self.assertIn("OUTPUT=", proc.stdout)
+        self.assertFalse(marker.exists())
+
+    def test_blank_interactive_prompt_does_not_call_inference(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            zdotdir = pathlib.Path(tmp)
+            marker = zdotdir / "inference-called"
+            (zdotdir / ".zshrc").write_text(
+                (
+                    "export CRAPSH_PLAN_AFTER_COMMAND=1\n"
+                    "export CRAPSH_SF_AFTER_COMMAND=1\n"
+                    "export CRAPSH_CONTEXT_GAUGE=0\n"
+                    f"source \"{zsh_file}\"\n"
+                    f"python3() {{ printf called > \"{marker}\"; }}\n"
+                ),
+                encoding="utf-8",
+            )
+            environment = os.environ.copy()
+            environment["ZDOTDIR"] = str(zdotdir)
+            proc = subprocess.run(
+                [
+                    "script",
+                    "-qfec",
+                    f'ZDOTDIR="{zdotdir}" zsh -d -i',
+                    "/dev/null",
+                ],
+                input="\n\x04",
+                text=True,
+                capture_output=True,
+                timeout=10,
+                env=environment,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(marker.exists())
+
 
 class TestCrapshIntegration(unittest.TestCase):
     def test_zsh_plugin_syntax(self) -> None:
