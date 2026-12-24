@@ -533,22 +533,6 @@ def build_environment(
             "CRAPSH_CONTEXT_MAX": str(settings.context_max),
         }
     )
-    for key in (
-        "CRAPSH_T1_URL",
-        "CRAPSH_T1_MODEL",
-        "CRAPSH_T1_TIMEOUT",
-        "CRAPSH_T1_API",
-        "CRAPSH_T2_URL",
-        "CRAPSH_T2_MODEL",
-        "CRAPSH_T2_TIMEOUT",
-        "CRAPSH_T2_API",
-        "CRAPSH_T3A_URL",
-        "CRAPSH_T3B_URL",
-        "CRAPSH_T3_MODEL",
-        "CRAPSH_T3_TIMEOUT",
-        "CRAPSH_T3_API",
-    ):
-        environment.pop(key, None)
     return environment
 
 
