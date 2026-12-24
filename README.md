@@ -241,3 +241,7 @@ cd /home/jeff/crapsh
 python3 -m unittest -v test_crapsh.py
 python3 -m mypy --strict crapsh.py start_crapsh.py test_crapsh.py
 ```
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0](LICENSE).
