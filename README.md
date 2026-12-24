@@ -51,6 +51,8 @@ summarize_model =
 fix_model =
 ask_model =
 gen_model =
+system1_url = http://127.0.0.1:8083
+system1_model =
 plan_after_command = false
 sf_after_command = false
 idle_plan = false
@@ -66,6 +68,7 @@ one feature:
 - `fix_model`: failed-command diagnosis
 - `ask_model`: shell-context questions
 - `gen_model`: one-shot code generation
+- `system1_model`: purpose-built System One yes/no decisions
 
 Environment variables override the INI:
 
@@ -80,6 +83,8 @@ export CRAPSH_SUMMARIZE_MODEL=qwen-summary
 export CRAPSH_FIX_MODEL=qwen-fix
 export CRAPSH_ASK_MODEL=qwen-ask
 export CRAPSH_GEN_MODEL=qwen-gen
+export CRAPSH_SYSTEM1_URL=http://127.0.0.1:8083
+export CRAPSH_SYSTEM1_MODEL=julia1
 ```
 
 ## Launcher
@@ -225,6 +230,40 @@ cat existing.py |gen "implement the missing add function"
 Use `CRAPSH_GEN_MODEL` or `gen_model` in `start_crapsh.ini` to override the
 model for this feature.
 
+### `maybe`
+
+Ask one yes/no question through a purpose-built ik_llama.cpp System One
+server:
+
+```sh
+maybe "is this operation read-only?"
+git diff | maybe "does this change production files?"
+```
+
+The output is a compact probability:
+
+```text
+maybe: yes=82% no=18%
+```
+
+`maybe` does not print or queue shell commands and does not execute anything.
+Piped context is bounded and sent as additional state.
+
+The default endpoint is `http://127.0.0.1:8083`. Configure it with
+`CRAPSH_SYSTEM1_URL`, or set `system1_url` in `start_crapsh.ini`. A purpose-
+built decision model is required: an ordinary chat GGUF is not a System One
+model. Set `CRAPSH_SYSTEM1_MODEL` or `system1_model` only when the server
+requires an explicit model alias.
+
+The space after `|` is optional:
+
+```sh
+git diff |maybe "does this modify files?"
+```
+
+If the endpoint is stopped or unavailable, `maybe` reports the failure and
+does not fall back to chat generation.
+
 ### `qa`
 
 Run read-only quality assurance across named files and optional piped context:
@@ -236,7 +275,7 @@ git diff --stat | qa
 git diff | qa
 ```
 
-The space after `|` is optional for `qa`, `ask`, `gen`, and `plan`.
+The space after `|` is optional for `qa`, `ask`, `gen`, `maybe`, and `plan`.
 
 `qa` resolves each file relative to the current directory, reads it with a
 bounded file-context limit, and combines it with piped stdin. Any text file is
@@ -321,7 +360,7 @@ Mouse reporting is click-only: Neovim keeps normal click support, but all-motion
 and drag tracking are disabled. Pressed-state and drag events are not written
 into the natural-language buffer.
 
-The interactive `plan`, `ask`, `gen`, and `model` commands bypass crapsh output
+The interactive `plan`, `ask`, `gen`, `maybe`, and `model` commands bypass crapsh output
 capture entirely. This keeps Neovim/fzf attached to the real terminal and
 prevents automatic post-command inference from treating the TUI invocation as
 an ordinary shell command.

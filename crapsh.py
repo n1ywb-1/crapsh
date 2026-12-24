@@ -8,6 +8,7 @@ import configparser
 import dataclasses
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -45,6 +46,8 @@ class Node:
     timeout: float
     api_mode: str = "openai"
     feature_models: dict[str, str] = dataclasses.field(default_factory=dict)
+    system1_url: str = "http://127.0.0.1:8083"
+    system1_model: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -236,6 +239,14 @@ def load_config() -> Node:
             for feature, model in feature_models.items()
             if model
         },
+        system1_url=os.environ.get(
+            "CRAPSH_SYSTEM1_URL",
+            "http://127.0.0.1:8083",
+        ).rstrip("/"),
+        system1_model=os.environ.get(
+            "CRAPSH_SYSTEM1_MODEL",
+            "",
+        ).strip(),
     )
 
 
@@ -1486,6 +1497,144 @@ def strip_generated_code(raw: str) -> str:
     return text
 
 
+def build_maybe_payload(
+    *,
+    question: str,
+    cwd: str,
+    piped_context: str,
+    model: str = "",
+) -> dict[str, typing.Any]:
+    """Build one strict System One yes/no decision request."""
+    state = (
+        f"cwd: {cwd}\n"
+        f"piped_context:\n{piped_context or '(none)'}\n"
+        f"question:\n{question}"
+    )
+    payload: dict[str, typing.Any] = {
+        "state": state,
+        "questions": {
+            "answer": {
+                "type": "noul",
+                "instructions": question,
+            }
+        },
+    }
+    if model:
+        payload["model"] = model
+    return payload
+
+
+def parse_maybe_response(payload: dict[str, typing.Any]) -> float:
+    """Validate and return one System One yes/no probability."""
+    answers = payload.get("answers")
+    if not isinstance(answers, dict):
+        raise ValueError("System One response has no answers object")
+    answer = answers.get("answer")
+    if not isinstance(answer, dict):
+        raise ValueError("System One response has no answer result")
+    if answer.get("type") != "noul":
+        raise ValueError("System One answer is not a yes/no result")
+    probability = answer.get("noul")
+    if (
+        isinstance(probability, bool)
+        or not isinstance(probability, (int, float))
+        or not math.isfinite(float(probability))
+        or not 0.0 <= float(probability) <= 1.0
+    ):
+        raise ValueError("System One yes/no probability is invalid")
+    return float(probability)
+
+
+def call_maybe(node: Node, payload: dict[str, typing.Any]) -> float:
+    """Call the Lemur System One endpoint and return one probability."""
+    base_url = node.system1_url.rstrip("/")
+    endpoint = (
+        f"{base_url}/systemone"
+        if base_url.endswith("/v1")
+        else f"{base_url}/v1/systemone"
+    )
+    data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request = urllib.request.Request(
+        endpoint,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-Crapsh-Feature": "maybe",
+            "X-Crapsh-Local-Only": "true",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=node.timeout) as response:
+            body: object = json.loads(
+                response.read().decode("utf-8")
+            )
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail_payload: object = json.loads(
+                exc.read().decode("utf-8")
+            )
+            if isinstance(detail_payload, dict):
+                error = detail_payload.get("error")
+                if isinstance(error, dict):
+                    message = error.get("message")
+                    if isinstance(message, str):
+                        detail = f": {message}"
+        except (
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+            OSError,
+        ):
+            pass
+        raise RuntimeError(
+            f"System One returned HTTP {exc.code}{detail}"
+        ) from exc
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+        UnicodeDecodeError,
+    ) as exc:
+        raise RuntimeError(f"System One request failed: {exc}") from exc
+    if not isinstance(body, dict):
+        raise RuntimeError("System One response is not a JSON object")
+    return parse_maybe_response(body)
+
+
+def cmd_maybe(node: Node, args: argparse.Namespace) -> int:
+    """Answer one yes/no question with a strict System One probability."""
+    try:
+        piped_context = read_piped_context(args)
+    except ValueError as exc:
+        print(f"[crapsh] {exc}", file=sys.stderr)
+        return 1
+
+    payload = build_maybe_payload(
+        question=args.question,
+        cwd=args.cwd,
+        piped_context=piped_context,
+        model=node.system1_model,
+    )
+    try:
+        probability = call_maybe(node, payload)
+    except (RuntimeError, ValueError) as exc:
+        print(f"[crapsh] {exc}", file=sys.stderr)
+        return 1
+
+    yes_percent = min(
+        100,
+        max(0, int(probability * 100.0 + 0.5)),
+    )
+    no_percent = 100 - yes_percent
+    print(
+        f"maybe: yes={yes_percent}% no={no_percent}%"
+    )
+    return 0
+
+
 def cmd_gen(node: Node, args: argparse.Namespace) -> int:
     """Generate code from one prompt and optional piped context."""
     try:
@@ -1987,6 +2136,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--cwd", default=".")
     p_gen.add_argument("--prompt", default="")
     p_gen.add_argument("--stdin-file", type=pathlib.Path)
+    p_maybe = sub.add_parser("maybe")
+    p_maybe.add_argument("--cwd", default=".")
+    p_maybe.add_argument("--question", default="")
+    p_maybe.add_argument("--stdin-file", type=pathlib.Path)
     p_qa = sub.add_parser("qa")
     p_qa.add_argument("--cwd", default=".")
     p_qa.add_argument("--stdin-file", type=pathlib.Path)
@@ -2035,6 +2188,11 @@ def main(argv: list[str] | None = None) -> int:
             p = build_parser()
             p.error("gen requires --prompt")
         return cmd_gen(node, args)
+    if args.subcmd == "maybe":
+        if not args.question.strip():
+            p = build_parser()
+            p.error("maybe requires --question")
+        return cmd_maybe(node, args)
     if args.subcmd == "qa":
         args.files = [
             *getattr(args, "named_files", []),

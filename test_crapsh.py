@@ -152,6 +152,26 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
                     ]
                 }
             ).encode("utf-8")
+        elif self.path == "/v1/systemone":
+            questions = body.get("questions", {})
+            answer = questions.get("answer", {})
+            instructions = str(answer.get("instructions", "")).lower()
+            noul = 0.82
+            if "delete" in instructions or "destructive" in instructions:
+                noul = 0.91
+            elif "read-only" in instructions:
+                noul = 0.18
+            payload = json.dumps(
+                {
+                    "model": body.get("model", "julia1"),
+                    "answers": {
+                        "answer": {
+                            "type": "noul",
+                            "noul": noul,
+                        }
+                    },
+                }
+            ).encode("utf-8")
         else:
             self.send_error(404)
             return
@@ -223,6 +243,8 @@ class TestCrapshUnit(unittest.TestCase):
                 "CRAPSH_PLAN_MODEL": "qwen-plan",
                 "CRAPSH_ASK_MODEL": "qwen-ask",
                 "CRAPSH_GEN_MODEL": "qwen-gen",
+                "CRAPSH_SYSTEM1_URL": "http://127.0.0.1:8083",
+                "CRAPSH_SYSTEM1_MODEL": "julia1",
             },
             clear=False,
         ):
@@ -245,6 +267,11 @@ class TestCrapshUnit(unittest.TestCase):
             endpoint.feature_models["script_translation"],
             "qwen-plan",
         )
+        self.assertEqual(
+            endpoint.system1_url,
+            "http://127.0.0.1:8083",
+        )
+        self.assertEqual(endpoint.system1_model, "julia1")
 
     def test_load_config_defaults_to_300_seconds(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -682,6 +709,107 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("piped_context:", user)
         self.assertIn("alpha", user)
         self.assertIn("beta", user)
+
+    def test_maybe_parser_accepts_prompt_and_piped_context(self) -> None:
+        args = crapsh.build_parser().parse_args(
+            [
+                "maybe",
+                "--cwd",
+                "/tmp/project",
+                "--question",
+                "is this a read-only question?",
+                "--stdin-file",
+                "/tmp/context.txt",
+            ]
+        )
+        self.assertEqual(args.subcmd, "maybe")
+        self.assertEqual(
+            args.question,
+            "is this a read-only question?",
+        )
+        self.assertEqual(str(args.stdin_file), "/tmp/context.txt")
+
+    def test_build_maybe_payload_is_one_noul_question(self) -> None:
+        payload = crapsh.build_maybe_payload(
+            question="is this read-only?",
+            cwd="/tmp/project",
+            piped_context="alpha\nbeta\n",
+            model="julia1",
+        )
+        self.assertEqual(
+            payload["questions"]["answer"]["type"],
+            "noul",
+        )
+        self.assertIn("alpha", payload["state"])
+        self.assertIn("is this read-only?", payload["state"])
+        self.assertIn("/tmp/project", payload["state"])
+        self.assertEqual(payload["model"], "julia1")
+
+    def test_parse_maybe_probability_rejects_invalid_values(self) -> None:
+        valid: dict[str, typing.Any] = {
+            "answers": {
+                "answer": {
+                    "type": "noul",
+                    "noul": 0.82,
+                }
+            }
+        }
+        self.assertEqual(crapsh.parse_maybe_response(valid), 0.82)
+        invalid_payloads: list[dict[str, typing.Any]] = [
+            {},
+            {"answers": {}},
+            {"answers": {"answer": {"type": "choice", "noul": 0.82}}},
+            {"answers": {"answer": {"type": "noul", "noul": True}}},
+            {"answers": {"answer": {"type": "noul", "noul": -0.1}}},
+            {"answers": {"answer": {"type": "noul", "noul": 1.1}}},
+        ]
+        for invalid in invalid_payloads:
+            with self.assertRaises(ValueError):
+                crapsh.parse_maybe_response(invalid)
+
+    def test_local_maybe_returns_probability_without_actions(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                {},
+                url,
+                "julia1",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                stdin_file = pathlib.Path(tmp) / "maybe.stdin.txt"
+                stdin_file.write_text(
+                    "This command only greps files.\n",
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    cwd="/tmp/project",
+                    question="is this safe?",
+                    stdin_file=stdin_file,
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_maybe(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertEqual(
+            buf.getvalue().strip(),
+            "maybe: yes=82% no=18%",
+        )
+        self.assertNotIn("actions", buf.getvalue())
+        payload = MockOllamaHandler.last_payload
+        self.assertIn("This command only greps files.", payload["state"])
+        self.assertEqual(payload["model"], "julia1")
+        self.assertEqual(
+            payload["questions"]["answer"]["type"],
+            "noul",
+        )
 
     def test_gen_parser_accepts_prompt_and_piped_context(self) -> None:
         args = crapsh.build_parser().parse_args(
@@ -1213,6 +1341,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("accept-line", source_text)
         self.assertIn("| ask", source_text)
         self.assertIn("| gen", source_text)
+        self.assertIn("| maybe", source_text)
         self.assertIn("| plan", source_text)
         self.assertIn("| qa", source_text)
 
@@ -1225,6 +1354,8 @@ class TestCrapshUnit(unittest.TestCase):
             'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
             "'cat a |gen \\\"implement a parser\\\"')\"\n"
             'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
+            "'cat a |maybe \\\"is this read-only?\\\"')\"\n"
+            'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
             "'echo \"a|ask b\"')\"\n"
         )
         proc = subprocess.run(
@@ -1236,6 +1367,10 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn('cat a | ask \\"QA check\\"', lines)
         self.assertIn('cat a | gen \\"implement a parser\\"', lines)
+        self.assertIn(
+            'cat a | maybe \\"is this read-only?\\"',
+            lines,
+        )
         self.assertIn('echo "a|ask b"', lines)
 
     def test_plan_script_context_is_bounded_and_excludes_current_line(
@@ -1498,6 +1633,8 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_MODEL"], "qwen4-swift-iq4-xs")
         self.assertEqual(env["CRAPSH_ASK_MODEL"], "")
         self.assertEqual(env["CRAPSH_GEN_MODEL"], "")
+        self.assertEqual(env["CRAPSH_SYSTEM1_URL"], "http://127.0.0.1:8083")
+        self.assertEqual(env["CRAPSH_SYSTEM1_MODEL"], "")
         self.assertNotIn("CRAPSH_T1_URL", env)
         self.assertNotIn("CRAPSH_T2_URL", env)
         self.assertNotIn("CRAPSH_T3A_URL", env)
@@ -1718,6 +1855,51 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("Piped context received", proc.stdout)
         self.assertEqual(piped, "alpha\nbeta\n")
 
+    def test_zsh_maybe_alias_prints_probability_without_actions(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            piped_marker = pathlib.Path(tmp) / "piped.txt"
+            args_marker = pathlib.Path(tmp) / "args.txt"
+            fake_client.write_text(
+                (
+                    'import pathlib\n'
+                    'import sys\n'
+                    f'open("{args_marker}", "w").write(" ".join(sys.argv[1:]))\n'
+                    'stdin_file = pathlib.Path('
+                    'sys.argv[sys.argv.index("--stdin-file") + 1])\n'
+                    f'open("{piped_marker}", "w").write(stdin_file.read_text())\n'
+                    'print("maybe: yes=82% no=18%")\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'printf "This command only greps files.\\n" '
+                '| maybe "is this read-only?"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            arguments = args_marker.read_text(encoding="utf-8")
+            piped = piped_marker.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("maybe: yes=82% no=18%", proc.stdout)
+        self.assertNotIn("QUEUED=", proc.stdout)
+        self.assertNotIn('"actions"', proc.stdout)
+        self.assertIn("maybe --cwd", arguments)
+        self.assertIn(
+            "--question is this read-only?",
+            arguments,
+        )
+        self.assertEqual(piped, "This command only greps files.\n")
+
     def test_zsh_gen_alias_returns_code_and_forwards_piped_context(
         self,
     ) -> None:
@@ -1803,7 +1985,7 @@ class TestCrapshUnit(unittest.TestCase):
     def test_interactive_qa_is_denylisted(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         source_text = zsh_file.read_text(encoding="utf-8")
-        self.assertIn("plan ask gen model qa", source_text)
+        self.assertIn("plan ask gen maybe model qa", source_text)
         self.assertIn("_CRAPSH_PREVIOUS_OUTPUT_FILE", source_text)
 
     def test_zsh_model_alias_queues_explicit_restart(self) -> None:
@@ -2035,7 +2217,7 @@ class TestCrapshUnit(unittest.TestCase):
         code = (
             f'source "{zsh_file}"\n'
             '_CRAPSH_LAST_CMD="git status"\n'
-            'for command in plan ask gen model qa "git status"; do\n'
+            'for command in plan ask gen maybe model qa "git status"; do\n'
             '  _CRAPSH_OUTPUT_FILE=""\n'
             '  _crapsh_preexec "$command"\n'
             '  printf "%s:%s:%s\\n" "$command" '
@@ -2051,6 +2233,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("plan::git status\n", proc.stdout)
         self.assertIn("ask::git status\n", proc.stdout)
         self.assertIn("gen::git status\n", proc.stdout)
+        self.assertIn("maybe::git status\n", proc.stdout)
         self.assertIn("model::git status\n", proc.stdout)
         self.assertIn("qa::git status\n", proc.stdout)
         self.assertIn("git status:", proc.stdout)

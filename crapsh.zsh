@@ -34,7 +34,7 @@ mkdir -p "$CRAPSH_STATE_DIR"
 # Commands we never capture: interactive, privileged, remote, or interpreter-heavy.
 typeset -ga CRAPSH_DENYLIST=(
   vim nano nvim vi emacs pico less more most man
-  plan ask gen model qa
+  plan ask gen maybe model qa
   top htop btop iotop glances watch
   screen tmux crontab
   sudo su doas pkexec visudo passwd chage
@@ -238,6 +238,13 @@ _crapsh_normalize_pipe_aliases() {
         if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
           output+="| gen"
           (( index += 3 ))
+          continue
+        fi
+      elif [[ "$next" == "m" && "${text[index+2]}" == "a" && "${text[index+3]}" == "y" && "${text[index+4]}" == "b" && "${text[index+5]}" == "e" ]]; then
+        local following="${text[index+6]}"
+        if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
+          output+="| maybe"
+          (( index += 5 ))
           continue
         fi
       elif [[ "$next" == "p" && "${text[index+2]}" == "l" && "${text[index+3]}" == "a" && "${text[index+4]}" == "n" ]]; then
@@ -533,6 +540,41 @@ gen() {
     cat -- "$gen_output"
   fi
   rm -f -- "$gen_output"
+  [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+  return $spinner_rc
+}
+
+maybe() {
+  (( $# > 0 )) || {
+    print -u2 "usage: maybe question... | maybe question..."
+    return 2
+  }
+
+  local question="$*"
+  local piped_context_file=""
+  local -a stdin_args=()
+  if [[ ! -t 0 ]]; then
+    piped_context_file="${CRAPSH_STATE_DIR}/maybe.stdin.$$.txt"
+    cat > "$piped_context_file"
+    if [[ -s "$piped_context_file" ]]; then
+      stdin_args=(--stdin-file "$piped_context_file")
+    else
+      rm -f -- "$piped_context_file"
+      piped_context_file=""
+    fi
+  fi
+
+  local maybe_output="${CRAPSH_STATE_DIR}/maybe.$$.out"
+  _crapsh_run_spinner "$maybe_output" "crapsh: deciding" \
+    python3 "$CRAPSH_PY" maybe \
+    --cwd "$PWD" \
+    --question "$question" \
+    "${stdin_args[@]}"
+  local spinner_rc=$?
+  if (( spinner_rc == 0 )) && [[ -s "$maybe_output" ]]; then
+    cat -- "$maybe_output"
+  fi
+  rm -f -- "$maybe_output"
   [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
   return $spinner_rc
 }
