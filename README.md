@@ -60,6 +60,7 @@ one feature:
 - `plan_model`: next-action planning
 - `summarize_model`: log digestion
 - `fix_model`: failed-command diagnosis
+- `ask_model`: shell-context questions
 
 Environment variables override the INI:
 
@@ -72,6 +73,7 @@ export CRAPSH_COMPLETION_MODEL=qwen-coder
 export CRAPSH_PLAN_MODEL=qwen-plan
 export CRAPSH_SUMMARIZE_MODEL=qwen-summary
 export CRAPSH_FIX_MODEL=qwen-fix
+export CRAPSH_ASK_MODEL=qwen-ask
 ```
 
 ## Launcher
@@ -99,6 +101,29 @@ python3 /home/jeff/crapsh/start_crapsh.py \
 ```
 
 ## Features
+
+### `ask`
+
+Ask for a command in natural language, or ask a shell-context question:
+
+```sh
+ask "how do I set an upstream for this branch?"
+```
+
+Treat `ask` as a natural-language shell command: the model should prioritize
+safe, concrete commands for imperative requests, with a brief explanation. For
+questions about files, services, or system state that are not present in the
+provided context, the model suggests inspection commands rather than guessing.
+This includes translating natural-language search intent into correctly quoted
+`rg`, `grep`, or `find` commands.
+`ask` receives the current directory, Git status, recent shell history, last
+command and exit status, and the last combined-output tail. The answer is
+printed first. If the response includes shell commands, crapsh opens the
+`fzf` menu (or lists the entries when `fzf` is unavailable) and queues the
+selected command into the next prompt without executing it.
+
+Use `CRAPSH_ASK_MODEL` or `ask_model` in `start_crapsh.ini` to override the
+model for this feature.
 
 ### Automatic failed-command suggestions
 

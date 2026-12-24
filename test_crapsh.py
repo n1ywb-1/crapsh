@@ -111,6 +111,18 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
                 content = json.dumps(
                     {"actions": [{"label": "Run tests", "cmd": "pytest -q"}]}
                 )
+            elif "shell question" in str(system).lower():
+                content = json.dumps(
+                    {
+                        "answer": "Use git status to inspect the worktree.",
+                        "actions": [
+                            {
+                                "label": "Inspect worktree",
+                                "cmd": "git status",
+                            }
+                        ],
+                    }
+                )
             elif "summarize" in str(system).lower():
                 content = "PASS: 0 errors"
             else:
@@ -190,6 +202,7 @@ class TestCrapshUnit(unittest.TestCase):
                 "CRAPSH_MODEL": "qwen4-swift-iq4-xs",
                 "CRAPSH_API_MODE": "openai",
                 "CRAPSH_COMPLETION_MODEL": "qwen-coder",
+                "CRAPSH_ASK_MODEL": "qwen-ask",
             },
             clear=False,
         ):
@@ -199,6 +212,10 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(
             endpoint.feature_models["shell_completion"],
             "qwen-coder",
+        )
+        self.assertEqual(
+            endpoint.feature_models["shell_question"],
+            "qwen-ask",
         )
 
     def test_load_config_defaults_to_300_seconds(self) -> None:
@@ -478,6 +495,82 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(data["node"], "lemur")
         self.assertEqual(data["actions"][0]["cmd"], "pytest -q")
 
+    def test_local_ask_returns_answer_and_command_choices(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq3-s",
+                5.0,
+                "openai",
+            )
+            args = argparse.Namespace(
+                cwd="/home/jeff/crapsh",
+                question="how do I inspect the worktree?",
+                last_cmd="git push",
+                exit_code=1,
+                git_status="M crapsh.py",
+                history="git push\ngit status",
+                output_tail="fatal: no upstream",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = crapsh.cmd_ask(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0, buf.getvalue())
+        data = json.loads(buf.getvalue())
+        self.assertEqual(
+            data["answer"],
+            "Use git status to inspect the worktree.",
+        )
+        self.assertEqual(data["actions"][0]["cmd"], "git status")
+        routing = MockOllamaHandler.last_payload["routing_hints"]
+        self.assertEqual(routing["feature"], "shell_question")
+        self.assertEqual(
+            routing["context"]["question"],
+            "how do I inspect the worktree?",
+        )
+        messages = MockOllamaHandler.last_payload["messages"]
+        system = next(
+            message["content"]
+            for message in messages
+            if message["role"] == "system"
+        )
+        self.assertIn("instead of inventing details", system)
+        self.assertIn("rg, grep, or find", system)
+
+    def test_ask_choices_are_normalized_for_menu(self) -> None:
+        self.assertEqual(
+            crapsh.clean_ask_actions(
+                {
+                    "actions": [
+                        {"label": "Inspect", "cmd": "git status"}
+                    ],
+                    "choices": [
+                        "git diff --stat",
+                        {
+                            "label": "Re-run",
+                            "command": "git push --set-upstream origin master",
+                        },
+                    ],
+                }
+            ),
+            [
+                {"label": "Inspect", "cmd": "git status"},
+                {
+                    "label": "git diff --stat",
+                    "cmd": "git diff --stat",
+                },
+                {
+                    "label": "Re-run",
+                    "cmd": "git push --set-upstream origin master",
+                },
+            ],
+        )
+
     def test_no_cluster_env_in_launcher(self) -> None:
         env = start_crapsh.build_environment({})
         self.assertEqual(env["CRAPSH_URL"], "http://127.0.0.1:8080")
@@ -610,6 +703,44 @@ class TestCrapshUnit(unittest.TestCase):
         )
         self.assertNotIn("timeout=30", python_source)
 
+    def test_zsh_ask_alias_presents_choices_without_executing(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            fake_client.write_text(
+                (
+                    'import json\n'
+                    'import sys\n'
+                    'last = sys.argv[sys.argv.index("--last-cmd") + 1]\n'
+                    'print(json.dumps({"node": "test", '
+                    '"answer": "LAST=" + last, "actions": '
+                    '[{"label": "Inspect", "cmd": "git status"}]}))\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                'zle() { :; }\n'
+                'fzf() { head -n 1; }\n'
+                'print() { if [[ "$1" == "-z" ]]; then '
+                'printf "QUEUED=%s\\n" "${@: -1}"; '
+                'else builtin print "$@"; fi; }\n'
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                '_CRAPSH_PREVIOUS_CMD="git status"\n'
+                '_CRAPSH_PREVIOUS_EXIT=0\n'
+                '_CRAPSH_PREVIOUS_OUTPUT_FILE=""\n'
+                'ask "how do I inspect this?"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("LAST=git status", proc.stdout)
+        self.assertIn("QUEUED=git status", proc.stdout)
+
     def test_zsh_inference_can_be_cancelled_explicitly(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         source_text = zsh_file.read_text(encoding="utf-8")
@@ -676,6 +807,7 @@ class TestCrapshUnit(unittest.TestCase):
                 'printf "stderr line\\n" >&2\n'
                 'sleep 0.1\n'
                 '_crapsh_precmd\n'
+                'printf "PREVIOUS=%s\\n" "$_CRAPSH_PREVIOUS_CMD"\n'
             )
             proc = subprocess.run(
                 ["zsh", "-f", "-c", code],
@@ -683,6 +815,7 @@ class TestCrapshUnit(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("PREVIOUS=printf test", proc.stdout)
 
 
 class TestCrapshIntegration(unittest.TestCase):

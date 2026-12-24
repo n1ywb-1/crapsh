@@ -32,6 +32,7 @@ BUILT_IN = {
     "plan_model": "",
     "summarize_model": "",
     "fix_model": "",
+    "ask_model": "",
     "plugin": str(PLUGIN),
     "user_zshrc": str(Path.home() / ".zshrc"),
     "load_user_zshrc": "true",
@@ -71,6 +72,7 @@ class LauncherSettings:
     plan_model: str
     summarize_model: str
     fix_model: str
+    ask_model: str
     plugin: Path
     user_zshrc: Path
     load_user_zshrc: bool
@@ -146,6 +148,7 @@ def _effective(
         "plan_model",
         "summarize_model",
         "fix_model",
+        "ask_model",
     }
     if key in optional_empty:
         return value
@@ -238,6 +241,12 @@ def load_settings(
         "CRAPSH_FIX_MODEL",
         getattr(parsed, "fix_model", None),
         _effective(parser, "fix_model"),
+    ).strip()
+    ask_model = _environment_override(
+        environment,
+        "CRAPSH_ASK_MODEL",
+        getattr(parsed, "ask_model", None),
+        _effective(parser, "ask_model"),
     ).strip()
     plugin = Path(
         _environment_override(
@@ -420,6 +429,7 @@ def load_settings(
         plan_model=plan_model,
         summarize_model=summarize_model,
         fix_model=fix_model,
+        ask_model=ask_model,
         plugin=plugin,
         user_zshrc=user_zshrc,
         load_user_zshrc=load_user_zshrc,
@@ -466,6 +476,7 @@ def build_environment(
             plan_model=_effective(parser, "plan_model"),
             summarize_model=_effective(parser, "summarize_model"),
             fix_model=_effective(parser, "fix_model"),
+            ask_model=_effective(parser, "ask_model"),
             plugin=Path(_effective(parser, "plugin")).expanduser().resolve(),
             user_zshrc=Path(
                 _effective(parser, "user_zshrc")
@@ -512,6 +523,7 @@ def build_environment(
             "CRAPSH_PLAN_MODEL": settings.plan_model,
             "CRAPSH_SUMMARIZE_MODEL": settings.summarize_model,
             "CRAPSH_FIX_MODEL": settings.fix_model,
+            "CRAPSH_ASK_MODEL": settings.ask_model,
             "CRAPSH_TUI_KEY": settings.tui_key,
             "CRAPSH_COMPLETE_KEY": settings.complete_key,
             "CRAPSH_TUI_CHORD": settings.tui_chord,
@@ -580,6 +592,7 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--plan-model")
     parser.add_argument("--summarize-model")
     parser.add_argument("--fix-model")
+    parser.add_argument("--ask-model")
     parser.add_argument("--py", type=Path)
     parser.add_argument("--tui-key")
     parser.add_argument("--complete-key")

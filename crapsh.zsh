@@ -20,6 +20,9 @@ typeset -g CRAPSH_CONTEXT_MAX="${CRAPSH_CONTEXT_MAX:-32768}"
 typeset -g _CRAPSH_IDLE_PLANNED=0
 typeset -g _CRAPSH_LAST_CMD=""
 typeset -g _CRAPSH_LAST_EXIT=0
+typeset -g _CRAPSH_PREVIOUS_CMD=""
+typeset -g _CRAPSH_PREVIOUS_EXIT=0
+typeset -g _CRAPSH_PREVIOUS_OUTPUT_FILE=""
 typeset -g _CRAPSH_STDERR_FILE=""
 typeset -g _CRAPSH_OUTPUT_FILE=""
 typeset -g _CRAPSH_STDOUT_FD_SAVED=0
@@ -114,16 +117,16 @@ _crapsh_plan_after_command() {
   local history_text=""
   history_text="$(fc -ln -10 2>/dev/null)"
   local output_tail=""
-  if [[ -n "$_CRAPSH_OUTPUT_FILE" && -s "$_CRAPSH_OUTPUT_FILE" ]]; then
-    output_tail="$(tail -n 40 "$_CRAPSH_OUTPUT_FILE" 2>/dev/null)"
+  if [[ -n "$_CRAPSH_PREVIOUS_OUTPUT_FILE" && -s "$_CRAPSH_PREVIOUS_OUTPUT_FILE" ]]; then
+    output_tail="$(tail -n 40 "$_CRAPSH_PREVIOUS_OUTPUT_FILE" 2>/dev/null)"
   fi
 
   _crapsh_spinner_start "crapsh: planning..."
   local plan_json
   plan_json="$(python3 "$CRAPSH_PY" plan \
     --cwd "$PWD" \
-    --last-cmd "$_CRAPSH_LAST_CMD" \
-    --exit-code "$_CRAPSH_LAST_EXIT" \
+    --last-cmd "$_CRAPSH_PREVIOUS_CMD" \
+    --exit-code "$_CRAPSH_PREVIOUS_EXIT" \
     --git-status "$git_st" \
     --history "$history_text" \
     --output-tail "$output_tail" 2>/dev/null)"
@@ -209,6 +212,9 @@ _crapsh_precmd() {
   fi
   _crapsh_sf_after_command "$exit_code"
   _crapsh_plan_after_command
+  _CRAPSH_PREVIOUS_CMD=$_CRAPSH_LAST_CMD
+  _CRAPSH_PREVIOUS_EXIT=$_CRAPSH_LAST_EXIT
+  _CRAPSH_PREVIOUS_OUTPUT_FILE=$_CRAPSH_OUTPUT_FILE
   _CRAPSH_LAST_CMD=""
 }
 
@@ -235,7 +241,9 @@ _crapsh_spinner_stop() {
   if [[ -w /dev/tty ]]; then
     printf '\033[0 q' > /dev/tty
   fi
-  zle -R ""
+  if [[ -n "${WIDGET:-}" ]]; then
+    zle -R ""
+  fi
 }
 
 _crapsh_cancel_inference() {
@@ -269,7 +277,12 @@ _crapsh_run_spinner() {
   _CRAPSH_SPINNER_PID="$pid"
 
   while kill -0 "$pid" 2>/dev/null; do
-    zle -R "${label} ${frames[$((phase % 10 + 1))]}"
+    if [[ -n "${WIDGET:-}" ]]; then
+      zle -R "${label} ${frames[$((phase % 10 + 1))]}"
+    else
+      printf '\r%s %s' \
+        "$label" "${frames[$((phase % 10 + 1))]}" >&2
+    fi
     if [[ -w /dev/tty ]]; then
       printf '\033[2 q' > /dev/tty
     fi
@@ -280,6 +293,7 @@ _crapsh_run_spinner() {
   local rc=$?
   _CRAPSH_SPINNER_PID=""
   _crapsh_spinner_stop
+  [[ -n "${WIDGET:-}" ]] || printf '\r\033[2K' >&2
   if (( rc != 0 && rc != 130 && rc != 143 )); then
     cat -- "$output_file" >&2
   fi
@@ -302,7 +316,7 @@ _crapsh_choose_plan_action() {
   menu+=$'\n'"Return to prompt :: "
 
   if (( $+functions[fzf] )) || (( $+commands[fzf] )); then
-    zle -I
+    [[ -n "${WIDGET:-}" ]] && zle -I
     local selected
     selected="$(printf "%s\n" "$menu" | fzf \
       --prompt='crapsh> ' \
@@ -318,6 +332,56 @@ _crapsh_choose_plan_action() {
 
   print -r -- "$menu"
   return 1
+}
+
+ask() {
+  (( $# > 0 )) || {
+    print -u2 "usage: ask question..."
+    return 2
+  }
+
+  local question="$*"
+  local git_st=""
+  git_st="$(git status -s 2>/dev/null | head -n 10)"
+  local history_text=""
+  history_text="$(fc -ln -10 2>/dev/null)"
+  local output_tail=""
+  if [[ -n "$_CRAPSH_PREVIOUS_OUTPUT_FILE" && -s "$_CRAPSH_PREVIOUS_OUTPUT_FILE" ]]; then
+    output_tail="$(tail -n 40 "$_CRAPSH_PREVIOUS_OUTPUT_FILE" 2>/dev/null)"
+  fi
+
+  local ask_output="${CRAPSH_STATE_DIR}/ask.$$.out"
+  _crapsh_run_spinner "$ask_output" "crapsh: asking" \
+    python3 "$CRAPSH_PY" ask \
+    --cwd "$PWD" \
+    --question "$question" \
+    --last-cmd "$_CRAPSH_PREVIOUS_CMD" \
+    --exit-code "$_CRAPSH_PREVIOUS_EXIT" \
+    --git-status "$git_st" \
+    --history "$history_text" \
+    --output-tail "$output_tail"
+  local spinner_rc=$?
+  local ask_json=""
+  if (( spinner_rc == 0 )); then
+    ask_json="$(cat -- "$ask_output" 2>/dev/null)"
+  fi
+  rm -f -- "$ask_output"
+  [[ -n "$ask_json" ]] || return $spinner_rc
+
+  local answer
+  answer="$(printf "%s" "$ask_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("answer", ""))' 2>/dev/null)"
+  local rc=$?
+  if (( rc != 0 )); then
+    print -u2 "[crapsh] Invalid ask response"
+    return 1
+  fi
+  [[ -n "$answer" ]] && print -r -- "$answer"
+
+  _crapsh_choose_plan_action "$ask_json"
+  if [[ -n "${REPLY:-}" ]]; then
+    print -z -- "$REPLY"
+  fi
+  return 0
 }
 
 # ZLE widget: Ctrl+G opens Tier 1 next-action TUI

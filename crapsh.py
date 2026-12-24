@@ -48,6 +48,7 @@ def load_config() -> Node:
         ).strip(),
         "next_actions": os.environ.get("CRAPSH_PLAN_MODEL", "").strip(),
         "log_summary": os.environ.get("CRAPSH_SUMMARIZE_MODEL", "").strip(),
+        "shell_question": os.environ.get("CRAPSH_ASK_MODEL", "").strip(),
     }
     general_api = os.environ.get("CRAPSH_API_MODE", "openai").strip().lower()
     api_mode = os.environ.get("CRAPSH_API_MODE", general_api).strip().lower()
@@ -691,6 +692,130 @@ def clean_plan_actions(actions: object) -> list[dict[str, str]]:
     return cleaned
 
 
+def clean_ask_actions(parsed: object) -> list[dict[str, str]]:
+    """Normalize command actions and alternative command choices."""
+    if not isinstance(parsed, dict):
+        return []
+    actions = clean_plan_actions(parsed.get("actions"))
+    choices = parsed.get("choices")
+    if not isinstance(choices, list):
+        return actions
+
+    for choice in choices:
+        if isinstance(choice, str):
+            label = choice.strip()
+            command = label
+        elif isinstance(choice, dict):
+            label = str(
+                choice.get(
+                    "label",
+                    choice.get("command", choice.get("cmd", "")),
+                )
+            ).strip()
+            command = str(
+                choice.get(
+                    "cmd",
+                    choice.get("command", choice.get("value", "")),
+                )
+            ).strip()
+        else:
+            continue
+        if command:
+            actions.append({"label": label or command, "cmd": command})
+
+    unique: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for action in actions:
+        key = f"{action['label']}\0{action['cmd']}"
+        if key not in seen:
+            unique.append(action)
+            seen.add(key)
+    return unique
+
+
+def cmd_ask(node: Node, args: argparse.Namespace) -> int:
+    """Answer one shell-context question and return optional menu actions."""
+    digest = ""
+    if LAST_DIGEST.exists():
+        digest = LAST_DIGEST.read_text(
+            encoding="utf-8",
+            errors="replace",
+        )[:1500]
+    system = (
+        "You are a natural-language Unix shell command and shell question "
+        "assistant. Treat the question as an intent to produce a safe, "
+        "accurate command when that is possible, while still answering "
+        "explanatory questions. For questions about the system, files, "
+        "services, or repository state that cannot be answered from the "
+        "provided context, suggest commands that obtain that information "
+        "instead of inventing details. For file/text searches, prefer a safe "
+        "rg, grep, or find command with correct quoting and scope. "
+        "Return ONLY JSON in this "
+        'shape: {"answer": "short useful answer", "actions": '
+        '[{"label": "short label", "cmd": "shell command"}], "choices": '
+        '["alternative shell command"]}. Put executable shell commands in '
+        "actions or choices. Keep explanatory alternatives in the answer "
+        "instead of the menu. Omit fields that have no entries. Never execute "
+        "a command."
+    )
+    history = str(getattr(args, "history", "")).strip() or "(none)"
+    output_tail = str(getattr(args, "output_tail", "")).strip() or "(none)"
+    prompt = (
+        f"question: {args.question}\n"
+        f"cwd: {args.cwd}\n"
+        f"last_cmd: {args.last_cmd}\n"
+        f"exit_code: {args.exit_code}\n"
+        f"git_status: {args.git_status}\n"
+        f"history:\n{history}\n"
+        f"last_output_tail:\n{output_tail}\n"
+        f"last_digest:\n{digest}"
+    )
+    try:
+        raw, node_name = generate_local(
+            node,
+            prompt,
+            system,
+            json_mode=True,
+            task="shell_question",
+            routing_context={
+                "question": args.question,
+                "cwd": args.cwd,
+                "last_exit_code": args.exit_code,
+                "history": history,
+                "output_tail": output_tail,
+                "git_status": args.git_status,
+            },
+        )
+        parsed = parse_json_object(raw)
+        answer = str(parsed.get("answer", "")).strip()
+        actions = clean_ask_actions(parsed)
+    except Exception as exc:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "answer": "",
+                    "actions": [],
+                    "reason": str(exc),
+                }
+            )
+        )
+        return 1
+
+    if not answer:
+        answer = "No answer was returned."
+    print(
+        json.dumps(
+            {
+                "node": node_name,
+                "answer": answer,
+                "actions": actions,
+            }
+        )
+    )
+    return 0
+
+
 def cmd_plan(node: Node, args: argparse.Namespace) -> int:
     digest = ""
     if LAST_DIGEST.exists():
@@ -850,6 +975,14 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--git-status", default="")
         p.add_argument("--history", default="")
         p.add_argument("--output-tail", default="")
+    p_ask = sub.add_parser("ask")
+    p_ask.add_argument("--cwd", default=".")
+    p_ask.add_argument("--question", required=True)
+    p_ask.add_argument("--last-cmd", default="")
+    p_ask.add_argument("--exit-code", type=int, default=0)
+    p_ask.add_argument("--git-status", default="")
+    p_ask.add_argument("--history", default="")
+    p_ask.add_argument("--output-tail", default="")
     sub.choices["tui"].add_argument(
         "--force-tui",
         action="store_true",
@@ -870,6 +1003,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_complete(node, args)
     if args.subcmd == "summarize":
         return cmd_summarize(node, args)
+    if args.subcmd == "ask":
+        return cmd_ask(node, args)
     if args.subcmd == "plan":
         return cmd_plan(node, args)
     if args.subcmd == "tui":

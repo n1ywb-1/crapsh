@@ -10,6 +10,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - failed-command diagnosis
 - partial command completion
 - placeholder-aware completion for `{{field}}` and quoted `<field>`
+- `ask` shell-context questions with command-choice menus
 - next-action planning
 - untimed foreground `fzf` selection after planner inference
 - log summarization
