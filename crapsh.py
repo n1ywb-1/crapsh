@@ -650,8 +650,12 @@ def is_destructive(cmd: str) -> bool:
     return False
 
 
-def agent_mode() -> bool:
-    return os.environ.get("AI_SH_MODE", "interactive") == "agent"
+def autopilot_mode() -> bool:
+    """Return whether machine-oriented autopilot output is enabled."""
+    return os.environ.get(
+        "CRAPSH_AUTOPILOT_MODE",
+        "0",
+    ).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def chunk_lines(lines: list[str], chunk_size: int = 80) -> list[str]:
@@ -900,7 +904,7 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
             },
         )
     except Exception as exc:
-        if agent_mode():
+        if autopilot_mode():
             print(
                 json.dumps(
                     {
@@ -918,7 +922,7 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
     unresolved = completion_placeholders(completed) if placeholders else []
     if unresolved:
         reason = "Unresolved placeholder(s): " + ", ".join(unresolved)
-        if agent_mode():
+        if autopilot_mode():
             print(
                 json.dumps(
                     {
@@ -936,7 +940,7 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
         completed,
     ):
         reason = "Completion changed non-placeholder text"
-        if agent_mode():
+        if autopilot_mode():
             print(
                 json.dumps(
                     {
@@ -949,7 +953,7 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
         else:
             print(f"[crapsh] {reason}", file=sys.stderr)
         return 1
-    if agent_mode():
+    if autopilot_mode():
         print(
             json.dumps(
                 {
@@ -3190,7 +3194,7 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
 
 
 def cmd_tui(node: Node, args: argparse.Namespace) -> int:
-    if agent_mode():
+    if autopilot_mode():
         return cmd_plan(node, args)
     if (
         not getattr(args, "force_tui", False)

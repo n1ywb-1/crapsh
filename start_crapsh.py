@@ -23,7 +23,7 @@ PLUGIN = ROOT / "crapsh.zsh"
 BUILT_IN = {
     "py": str(ROOT / "crapsh.py"),
     "state_dir": "/tmp/crapsh",
-    "ai_sh_mode": "interactive",
+    "autopilot_mode": "false",
     "url": "http://127.0.0.1:8080",
     "model": "qwen4-swift-iq4-xs",
     "timeout": "300",
@@ -70,7 +70,7 @@ class LauncherSettings:
 
     py: Path
     state_dir: Path
-    ai_sh_mode: str
+    autopilot_mode: bool
     url: str
     model: str
     timeout: float
@@ -210,12 +210,12 @@ def load_settings(
             _effective(parser, "state_dir"),
         )
     ).expanduser().resolve()
-    ai_sh_mode = _environment_override(
+    autopilot_mode_raw = _environment_override(
         environment,
-        "AI_SH_MODE",
-        getattr(parsed, "ai_sh_mode", None),
-        _effective(parser, "ai_sh_mode"),
-    ).strip()
+        "CRAPSH_AUTOPILOT_MODE",
+        getattr(parsed, "autopilot_mode", None),
+        _effective(parser, "autopilot_mode"),
+    ).strip().lower()
     url = _environment_override(
         environment,
         "CRAPSH_URL",
@@ -410,9 +410,18 @@ def load_settings(
 
     if timeout <= 0:
         raise LauncherError("timeouts must be positive")
-    if ai_sh_mode not in {"interactive", "agent"}:
+    if autopilot_mode_raw not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
         raise LauncherError(
-            f"AI_SH_MODE must be interactive or agent: {ai_sh_mode}"
+            f"invalid CRAPSH_AUTOPILOT_MODE: {autopilot_mode_raw}"
         )
     if api_mode not in {"ollama", "openai", "auto"}:
         raise LauncherError(f"invalid CRAPSH_API_MODE: {api_mode}")
@@ -505,11 +514,17 @@ def load_settings(
     plan_after_command = plan_after_command_raw in {"1", "true", "yes", "on"}
     sf_after_command = sf_after_command_raw in {"1", "true", "yes", "on"}
     idle_plan = idle_plan_raw in {"1", "true", "yes", "on"}
+    autopilot_mode = autopilot_mode_raw in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
     return LauncherSettings(
         py=py,
         state_dir=state_dir,
-        ai_sh_mode=ai_sh_mode,
+        autopilot_mode=autopilot_mode,
         url=url,
         model=model,
         timeout=timeout,
@@ -568,7 +583,10 @@ def build_environment(
             state_dir=Path(
                 _effective(parser, "state_dir")
             ).expanduser().resolve(),
-            ai_sh_mode=_effective(parser, "ai_sh_mode"),
+            autopilot_mode=_effective(
+                parser,
+                "autopilot_mode",
+            ).strip().lower() in {"1", "true", "yes", "on"},
             url=_effective(parser, "url"),
             model=_effective(parser, "model"),
             timeout=float(_effective(parser, "timeout")),
@@ -625,7 +643,9 @@ def build_environment(
         {
             "CRAPSH_PY": str(settings.py),
             "CRAPSH_STATE_DIR": str(settings.state_dir),
-            "AI_SH_MODE": settings.ai_sh_mode,
+            "CRAPSH_AUTOPILOT_MODE": (
+                "1" if settings.autopilot_mode else "0"
+            ),
             "CRAPSH_API_MODE": settings.api_mode,
             "CRAPSH_URL": settings.url,
             "CRAPSH_MODEL": settings.model,
@@ -705,7 +725,18 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--plugin", type=Path)
     parser.add_argument("--user-zshrc", type=Path)
     parser.add_argument("--state-dir", type=Path)
-    parser.add_argument("--ai-sh-mode")
+    autopilot_group = parser.add_mutually_exclusive_group()
+    autopilot_group.add_argument(
+        "--autopilot-mode",
+        dest="autopilot_mode",
+        action="store_true",
+    )
+    autopilot_group.add_argument(
+        "--no-autopilot-mode",
+        dest="autopilot_mode",
+        action="store_false",
+    )
+    parser.set_defaults(autopilot_mode=None)
     parser.add_argument("--url")
     parser.add_argument("--model")
     parser.add_argument("--api-mode")
@@ -798,7 +829,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             for key in sorted(
                 key
                 for key in environment
-                if key == "AI_SH_MODE" or key.startswith("CRAPSH_")
+                if key.startswith("CRAPSH_")
             ):
                 print(f"{key}={shlex.quote(environment[key])}")
             print("ZDOTDIR_STARTUP:")
