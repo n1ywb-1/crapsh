@@ -789,11 +789,12 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("all_translated", script)
         self.assertIn("is_comment", script)
         self.assertIn('vim.opt.mouse = "a"', script)
-        self.assertIn("vim.opt.mousemoveevent = true", script)
+        self.assertIn("vim.opt.mousemoveevent = false", script)
         self.assertTrue(
             any(
                 isinstance(value, tuple)
                 and "set mouse=a" in value
+                and "set nomousemoveevent" in value
                 for value in planui.run_editor.__code__.co_consts
             )
         )
@@ -809,6 +810,27 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("for index, text in ipairs(previous)", script)
         self.assertIn('"--script-context"', script)
         self.assertIn("build_script_context", script)
+
+    def test_zsh_control_arrow_sequences_are_bound(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        proc = subprocess.run(
+            [
+                "zsh",
+                "-f",
+                "-c",
+                (
+                    f'source "{zsh_file}"; '
+                    'bindkey -M emacs "^[[1;5D"; '
+                    'bindkey -M emacs "^[[1;5C"'
+                ),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = proc.stdout.splitlines()
+        self.assertIn('"^[[1;5D" backward-word', lines)
+        self.assertIn('"^[[1;5C" forward-word', lines)
 
     def test_plan_script_context_is_bounded_and_excludes_current_line(
         self,
@@ -871,13 +893,58 @@ class TestCrapshUnit(unittest.TestCase):
                 "# inspect files\nls -la",
             )
 
+    def test_plan_nvim_sanitizes_mouse_protocol_at_startup(self) -> None:
+        nvim = shutil.which("nvim")
+        if nvim is None:
+            self.skipTest("Neovim is unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = pathlib.Path(tmp)
+            _, files = planui.create_session(state_dir, ["# note"])
+            fake_client = state_dir / "fake_plan_client.py"
+            fake_client.write_text('print("unexpected")\n', encoding="utf-8")
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "CRAPSH_PLAN_NATURAL": str(files.natural),
+                    "CRAPSH_PLAN_COMMAND": str(files.command),
+                    "CRAPSH_PLAN_ACTION": str(files.action),
+                    "CRAPSH_PLAN_CWD": "/tmp",
+                    "CRAPSH_PLAN_PYTHON": sys.executable,
+                    "CRAPSH_PLAN_CLIENT": str(fake_client),
+                    "CRAPSH_PLAN_HEADLESS_TEST": "1",
+                    "CRAPSH_PLAN_HEADLESS_MOUSE_TEST": "1",
+                }
+            )
+            proc = subprocess.run(
+                [
+                    nvim,
+                    "--headless",
+                    "-u",
+                    str(pathlib.Path.home() / ".config/nvim/init.lua"),
+                    "-S",
+                    str(
+                        pathlib.Path(__file__).with_name("plan_nvim.lua")
+                    ),
+                ],
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn(
+                "\x1b[<",
+                files.natural.read_text(encoding="utf-8"),
+            )
+
     def test_plan_nvim_mouse_sequence_does_not_enter_buffer(self) -> None:
         script = pathlib.Path(__file__).with_name(
             "plan_nvim.lua"
         ).read_text(encoding="utf-8")
         self.assertIn('vim.opt.mouse = "a"', script)
-        self.assertIn("vim.opt.mousemoveevent = true", script)
+        self.assertIn("vim.opt.mousemoveevent = false", script)
         self.assertIn("vim.opt.ttyfast = true", script)
+        self.assertIn("remove_terminal_protocol", script)
         nvim = shutil.which("nvim")
         if nvim is None:
             self.skipTest("Neovim is unavailable")
@@ -916,10 +983,14 @@ class TestCrapshUnit(unittest.TestCase):
             )
             os.close(slave)
             try:
+                for column in range(10, 110):
+                    os.write(master, f"\x1b[<35;{column};5M".encode())
                 time.sleep(0.5)
+                os.write(master, b"\x1b[<0;10;5M\x1b[<0;10;5m")
+                time.sleep(0.1)
                 os.write(master, b"i")
                 time.sleep(0.1)
-                os.write(master, b"\x1b[<0;10;5M\x1b[<0;10;5m")
+                os.write(master, b"\x1b[<35;111;5M")
                 time.sleep(0.1)
                 os.write(master, b"\x1b:w!\r:qa!\r")
                 proc.wait(timeout=10)

@@ -137,7 +137,7 @@ def run_editor(
         )
         startup = [
             "set mouse=a",
-            "set mousemoveevent",
+            "set nomousemoveevent",
             "set ttyfast",
         ]
         result = subprocess.run(

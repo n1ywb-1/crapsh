@@ -6,7 +6,7 @@ local plan_python = assert(vim.env.CRAPSH_PLAN_PYTHON)
 local plan_client = assert(vim.env.CRAPSH_PLAN_CLIENT)
 
 vim.opt.mouse = "a"
-vim.opt.mousemoveevent = true
+vim.opt.mousemoveevent = false
 vim.opt.ttyfast = true
 vim.opt.equalalways = true
 
@@ -63,6 +63,32 @@ local planner_help = "Ctrl-S save | F2 run | Leader-pc cancel"
 
 local function is_comment(text)
   return text:match("^%s*#") ~= nil
+end
+
+local function remove_terminal_protocol(text)
+  local cleaned = text
+  cleaned = cleaned:gsub("\27%[[0-?]*[ -/]*[@-~]", "")
+  cleaned = cleaned:gsub("\27O.", "")
+  cleaned = cleaned:gsub("\27%].-\7", "")
+  cleaned = cleaned:gsub("\27%].-\27\\", "")
+  cleaned = cleaned:gsub("[\1-\8\11\12\14-\31\127]", "")
+  return cleaned
+end
+
+local function sanitize_terminal_protocol()
+  local lines = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
+  local changed = false
+  for index, line in ipairs(lines) do
+    local cleaned = remove_terminal_protocol(line)
+    if cleaned ~= line then
+      lines[index] = cleaned
+      changed = true
+    end
+  end
+  if changed then
+    vim.api.nvim_buf_set_lines(natural_buf, 0, -1, false, lines)
+  end
+  return changed
 end
 
 local function command_lines()
@@ -229,6 +255,7 @@ end
 vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
   buffer = natural_buf,
   callback = function()
+    sanitize_terminal_protocol()
     if debounce then
       debounce:stop()
       debounce:close()
@@ -319,7 +346,10 @@ vim.keymap.set("n", "<leader>pc", "<cmd>qa!<cr>", {
   desc = "Cancel crapsh plan",
 })
 
-if vim.env.CRAPSH_PLAN_HEADLESS_TEST == "1" then
+if
+  vim.env.CRAPSH_PLAN_HEADLESS_TEST == "1"
+  and vim.env.CRAPSH_PLAN_HEADLESS_MOUSE_TEST ~= "1"
+then
   local quit_timer = vim.uv.new_timer()
   quit_timer:start(50, 50, vim.schedule_wrap(function()
     if not pending_work() and all_translated() then
@@ -330,6 +360,21 @@ if vim.env.CRAPSH_PLAN_HEADLESS_TEST == "1" then
       vim.cmd("qa!")
     end
   end))
+end
+
+if vim.env.CRAPSH_PLAN_HEADLESS_MOUSE_TEST == "1" then
+  local lines = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
+  lines[1] = (lines[1] or "")
+    .. "\27[<35;10;5M"
+    .. "\27[15;1~"
+    .. "\27OP"
+    .. "\27]52;c;ZGF0YQ==\7"
+  vim.api.nvim_buf_set_lines(natural_buf, 0, -1, false, lines)
+  sanitize_terminal_protocol()
+  vim.cmd("silent! wall")
+  spinner_timer:stop()
+  spinner_timer:close()
+  os.exit(0)
 end
 
 for index, text in ipairs(previous) do

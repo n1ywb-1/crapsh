@@ -605,6 +605,14 @@ bindkey -M emacs "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
 bindkey -M viins "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
 bindkey -M vicmd "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
 
+# VS Code/xterm Ctrl+Arrow sequences.
+bindkey -M main "^[[1;5D" backward-word
+bindkey -M main "^[[1;5C" forward-word
+bindkey -M emacs "^[[1;5D" backward-word
+bindkey -M emacs "^[[1;5C" forward-word
+bindkey -M viins "^[[1;5D" backward-word
+bindkey -M viins "^[[1;5C" forward-word
+
 # Reliable key-chord fallbacks for terminals that consume/unbind function keys.
 bindkey -M main "$CRAPSH_TUI_CHORD" _crapsh_tui_widget
 bindkey -M main "$CRAPSH_COMPLETE_CHORD" _crapsh_complete_widget
