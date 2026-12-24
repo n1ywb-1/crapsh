@@ -10,7 +10,10 @@ import json
 import os
 import pathlib
 import shutil
+import signal
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import typing
@@ -113,6 +116,34 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
+class BlockingInferenceHandler(http.server.BaseHTTPRequestHandler):
+    """Hold an inference request open until the client disconnects."""
+
+    request_started = threading.Event()
+    disconnected = threading.Event()
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        self.rfile.read(length)
+        type(self).request_started.set()
+        self.connection.settimeout(5)
+        try:
+            while True:
+                data = self.connection.recv(1)
+                if not data:
+                    type(self).disconnected.set()
+                    break
+        except (
+            socket.timeout,
+            ConnectionResetError,
+            BrokenPipeError,
+        ):
+            return
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
 def start_mock_server() -> tuple[http.server.ThreadingHTTPServer, str]:
     server = http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0),
@@ -149,6 +180,69 @@ class TestCrapshUnit(unittest.TestCase):
             endpoint.feature_models["shell_completion"],
             "qwen-coder",
         )
+
+    def test_load_config_defaults_to_300_seconds(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            endpoint = crapsh.load_config()
+        self.assertEqual(endpoint.timeout, 300.0)
+
+    def test_sigint_can_stop_inherited_ignored_inference_client(self) -> None:
+        BlockingInferenceHandler.request_started.clear()
+        BlockingInferenceHandler.disconnected.clear()
+        server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            BlockingInferenceHandler,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        port = server.server_address[1]
+        url = f"http://127.0.0.1:{port}"
+
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "CRAPSH_URL": url,
+                "CRAPSH_MODEL": "qwen4-swift-iq4-xs",
+                "CRAPSH_API_MODE": "openai",
+                "CRAPSH_TIMEOUT": "300",
+            }
+        )
+        wrapper = (
+            "import os, signal; "
+            "signal.signal(signal.SIGINT, signal.SIG_IGN); "
+            "os.execve("
+            "'/usr/bin/python3', "
+            "["
+            "'python3', "
+            "'/home/jeff/crapsh/crapsh.py', "
+            "'complete', "
+            "'--cwd', '/tmp', "
+            "'--buffer', 'git st'"
+            "], os.environ)"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", wrapper],
+            cwd="/home/jeff/crapsh",
+            env=environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            self.assertTrue(
+                BlockingInferenceHandler.request_started.wait(timeout=5),
+            )
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=5)
+            self.assertTrue(
+                BlockingInferenceHandler.disconnected.wait(timeout=5),
+            )
+            self.assertNotEqual(proc.returncode, 0)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+            server.shutdown()
+            server.server_close()
 
     def test_feature_model_and_proxy_routing_metadata(self) -> None:
         server, url = start_mock_server()
@@ -286,6 +380,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertNotIn("CRAPSH_T2_URL", env)
         self.assertNotIn("CRAPSH_T3A_URL", env)
         self.assertNotIn("CRAPSH_T3B_URL", env)
+        self.assertEqual(env["CRAPSH_TIMEOUT"], "300.0")
         self.assertEqual(env["CRAPSH_PLAN_AFTER_COMMAND"], "0")
         self.assertEqual(env["CRAPSH_SF_AFTER_COMMAND"], "0")
         self.assertEqual(env["CRAPSH_IDLE_PLAN"], "0")
@@ -318,6 +413,90 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("_crapsh_run_spinner", source_text)
         self.assertIn("⠋", source_text)
         self.assertIn("\\033[0 q", source_text)
+
+    def test_zsh_spinner_runs_exact_command_and_preserves_output(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            output_file = pathlib.Path(tmp) / "spinner.out"
+            code = (
+                f'source "{zsh_file}"\n'
+                '_crapsh_spinner_stop() { :; }\n'
+                'zle() { :; }\n'
+                f'_crapsh_run_spinner "{output_file}" "testing" '
+                "python3 -c 'print(\"spinner-ok\")'\n"
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            output = (
+                output_file.read_text(encoding="utf-8")
+                if output_file.exists()
+                else ""
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(output.strip(), "spinner-ok")
+
+    def test_zsh_completion_widget_consumes_spinner_output(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            fake_client.write_text(
+                'print("git status")\n',
+                encoding="utf-8",
+            )
+            code = (
+                'zle() { :; }\n'
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'BUFFER="git st"\n'
+                '_crapsh_complete_widget\n'
+                'printf "BUFFER=%s\\n" "$BUFFER"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("BUFFER=git status", proc.stdout)
+
+    def test_zsh_planner_widget_consumes_spinner_output(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            fake_client.write_text(
+                'print("git status")\n',
+                encoding="utf-8",
+            )
+            code = (
+                'zle() { :; }\n'
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'BUFFER=""\n'
+                '_crapsh_tui_widget\n'
+                'printf "BUFFER=%s\\n" "$BUFFER"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("BUFFER=git status", proc.stdout)
+
+    def test_zsh_inference_can_be_cancelled_explicitly(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn('_CRAPSH_SPINNER_PID="$pid"', source_text)
+        self.assertIn("_crapsh_cancel_inference", source_text)
+        self.assertIn("kill -INT", source_text)
+        self.assertIn("kill -TERM", source_text)
+        self.assertIn("TRAPINT", source_text)
+        self.assertIn("_crapsh_interrupt_widget", source_text)
 
     def test_zsh_idle_plan_and_sf_modes_are_opt_in(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

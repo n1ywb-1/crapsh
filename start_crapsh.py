@@ -26,7 +26,7 @@ BUILT_IN = {
     "ai_sh_mode": "interactive",
     "url": "http://127.0.0.1:8080",
     "model": "qwen4-swift-iq4-xs",
-    "timeout": "45",
+    "timeout": "300",
     "api_mode": "openai",
     "completion_model": "",
     "plan_model": "",

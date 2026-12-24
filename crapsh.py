@@ -12,6 +12,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import typing
@@ -56,7 +57,7 @@ def load_config() -> Node:
         name="lemur",
         url=os.environ.get("CRAPSH_URL", "http://127.0.0.1:8080").rstrip("/"),
         model=os.environ.get("CRAPSH_MODEL", "qwen4-swift-iq4-xs").strip(),
-        timeout=float(os.environ.get("CRAPSH_TIMEOUT", "45.0")),
+        timeout=float(os.environ.get("CRAPSH_TIMEOUT", "300.0")),
         api_mode=api_mode,
         feature_models={
             feature: model
@@ -764,6 +765,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run one crapsh command with cancellation-safe SIGINT handling."""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     args = build_parser().parse_args(argv)
     node = load_config()
     if args.subcmd == "fix":

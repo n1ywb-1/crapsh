@@ -28,7 +28,7 @@ The launcher reads `/home/jeff/crapsh/start_crapsh.ini`:
 ```ini
 url = http://127.0.0.1:8080
 model = qwen4-swift-iq4-xs
-timeout = 45
+timeout = 300
 api_mode = openai
 completion_model =
 plan_model =
@@ -53,7 +53,7 @@ Environment variables override the INI:
 ```sh
 export CRAPSH_URL=http://127.0.0.1:8080
 export CRAPSH_MODEL=qwen4-swift-iq4-xs
-export CRAPSH_TIMEOUT=45
+export CRAPSH_TIMEOUT=300
 export CRAPSH_API_MODE=openai
 export CRAPSH_COMPLETION_MODEL=qwen-coder
 export CRAPSH_PLAN_MODEL=qwen-plan
@@ -140,13 +140,15 @@ after the shell has been idle for 120 seconds.
 
 - Idle mode prints suggestions only; it never executes commands.
 - Typing cancels a pending idle plan.
-- `Ctrl+C` cancels work.
+- `Ctrl+C` cancels active planner/completion inference and closes its Lemur
+  HTTP request. The shell falls back to a termination signal if needed.
 - Plan-after-command and idle-plan may be enabled separately.
 
 While a planner or completion request is running, Zsh shows an animated
 braille status line and resets the terminal cursor afterward. Background
-spinner/subprocess work is disowned and monitored without Zsh job-completion
-noise.
+spinner/subprocess work is monitored without Zsh job-completion noise. A
+successful planner or completion result is returned to the active command
+buffer; failures are displayed, and cancellations leave the buffer unchanged.
 
 ### Command completion
 

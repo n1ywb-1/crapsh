@@ -238,6 +238,23 @@ _crapsh_spinner_stop() {
   zle -R ""
 }
 
+_crapsh_cancel_inference() {
+  local pid="${_CRAPSH_SPINNER_PID:-}"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    kill -INT "$pid" 2>/dev/null
+    local attempt
+    for attempt in {1..5}; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.02
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null
+    fi
+  fi
+  _CRAPSH_SPINNER_PID=""
+  _crapsh_spinner_stop
+}
+
 _crapsh_run_spinner() {
   setopt localoptions no_monitor
   local output_file="$1"
@@ -246,8 +263,9 @@ _crapsh_run_spinner() {
 
   local -a frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
   local phase=0
-  python3 "$@" > "$output_file" 2>/dev/null &
+  "$@" > "$output_file" 2>&1 &
   local pid=$!
+  _CRAPSH_SPINNER_PID="$pid"
 
   while kill -0 "$pid" 2>/dev/null; do
     zle -R "${label} ${frames[$((phase % 10 + 1))]}"
@@ -258,9 +276,23 @@ _crapsh_run_spinner() {
     sleep 0.1
   done
   wait "$pid"
+  local rc=$?
+  _CRAPSH_SPINNER_PID=""
   _crapsh_spinner_stop
-  cat -- "$output_file"
-  rm -f -- "$output_file"
+  if (( rc != 0 && rc != 130 && rc != 143 )); then
+    cat -- "$output_file" >&2
+  fi
+  return $rc
+}
+
+TRAPINT() {
+  _crapsh_cancel_inference
+  return 130
+}
+
+_crapsh_interrupt_widget() {
+  _crapsh_cancel_inference
+  zle send-break
 }
 
 # ZLE widget: Ctrl+G opens Tier 1 next-action TUI
@@ -283,8 +315,13 @@ _crapsh_tui_widget() {
     --history "$history_text" \
     --output-tail "$output_tail" \
     --force-tui
+  local spinner_rc=$?
   local chosen
-  chosen="$(cat -- "$tui_output" 2>/dev/null)"
+  chosen=""
+  if (( spinner_rc == 0 )); then
+    chosen="$(cat -- "$tui_output" 2>/dev/null)"
+  fi
+  rm -f -- "$tui_output"
   if [[ -n "$chosen" ]]; then
     BUFFER="$chosen"
     CURSOR=${#BUFFER}
@@ -298,8 +335,13 @@ _crapsh_complete_widget() {
   local complete_output="${CRAPSH_STATE_DIR}/complete.$$.out"
   _crapsh_run_spinner "$complete_output" "crapsh: completing" \
     python3 "$CRAPSH_PY" complete --cwd "$PWD" --buffer "$BUFFER"
+  local spinner_rc=$?
   local completed
-  completed="$(cat -- "$complete_output" 2>/dev/null)"
+  completed=""
+  if (( spinner_rc == 0 )); then
+    completed="$(cat -- "$complete_output" 2>/dev/null)"
+  fi
+  rm -f -- "$complete_output"
   if [[ -n "$completed" ]]; then
     if [[ "${AI_SH_MODE:-interactive}" == "agent" ]]; then
       completed="$(printf "%s" "$completed" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("cmd",""))' 2>/dev/null)"
@@ -358,6 +400,11 @@ add-zsh-hook preexec _crapsh_preexec
 
 zle -N _crapsh_tui_widget
 zle -N _crapsh_complete_widget
+zle -N _crapsh_interrupt_widget
+bindkey -M main "^C" _crapsh_interrupt_widget
+bindkey -M emacs "^C" _crapsh_interrupt_widget
+bindkey -M viins "^C" _crapsh_interrupt_widget
+bindkey -M vicmd "^C" _crapsh_interrupt_widget
 bindkey "$CRAPSH_TUI_KEY" _crapsh_tui_widget
 bindkey "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
 bindkey -M main "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
