@@ -135,8 +135,20 @@ def run_editor(
             python=python_path,
             client=client_path,
         )
+        startup = [
+            "set mouse=a",
+            "set mousemoveevent",
+            "set ttyfast",
+        ]
         result = subprocess.run(
-            [str(nvim_path), *config_args, "-S", str(script_path)],
+            [
+                str(nvim_path),
+                *config_args,
+                "-c",
+                " | ".join(startup),
+                "-S",
+                str(script_path),
+            ],
             cwd=cwd,
             env=environment,
             check=False,

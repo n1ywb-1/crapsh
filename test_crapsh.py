@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pathlib
+import pty
 import shutil
 import signal
 import socket
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import typing
 import unittest
 from contextlib import redirect_stdout
@@ -786,10 +788,19 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("vim.fn.confirm", script)
         self.assertIn("all_translated", script)
         self.assertIn("is_comment", script)
-        self.assertIn('vim.opt.mouse = ""', script)
-        self.assertIn("vim.opt.mousemoveevent = false", script)
+        self.assertIn('vim.opt.mouse = "a"', script)
+        self.assertIn("vim.opt.mousemoveevent = true", script)
+        self.assertTrue(
+            any(
+                isinstance(value, tuple)
+                and "set mouse=a" in value
+                for value in planui.run_editor.__code__.co_consts
+            )
+        )
         self.assertIn("VimResized", script)
         self.assertIn("layout_planner", script)
+        self.assertNotIn("wincmd K", script)
+        self.assertIn("wincmd H", script)
         self.assertIn("Ctrl-S save", script)
         self.assertIn("F2 run", script)
         self.assertIn("Leader-pc cancel", script)
@@ -858,6 +869,69 @@ class TestCrapshUnit(unittest.TestCase):
             self.assertEqual(
                 files.command.read_text(encoding="utf-8").strip(),
                 "# inspect files\nls -la",
+            )
+
+    def test_plan_nvim_mouse_sequence_does_not_enter_buffer(self) -> None:
+        script = pathlib.Path(__file__).with_name(
+            "plan_nvim.lua"
+        ).read_text(encoding="utf-8")
+        self.assertIn('vim.opt.mouse = "a"', script)
+        self.assertIn("vim.opt.mousemoveevent = true", script)
+        self.assertIn("vim.opt.ttyfast = true", script)
+        nvim = shutil.which("nvim")
+        if nvim is None:
+            self.skipTest("Neovim is unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = pathlib.Path(tmp)
+            _, files = planui.create_session(state_dir, ["# note"])
+            fake_client = state_dir / "fake_plan_client.py"
+            fake_client.write_text('print("unexpected")\n', encoding="utf-8")
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "CRAPSH_PLAN_NATURAL": str(files.natural),
+                    "CRAPSH_PLAN_COMMAND": str(files.command),
+                    "CRAPSH_PLAN_ACTION": str(files.action),
+                    "CRAPSH_PLAN_CWD": "/tmp",
+                    "CRAPSH_PLAN_PYTHON": sys.executable,
+                    "CRAPSH_PLAN_CLIENT": str(fake_client),
+                    "TERM": "xterm-256color",
+                }
+            )
+            master, slave = pty.openpty()
+            proc = subprocess.Popen(
+                [
+                    nvim,
+                    "-u",
+                    str(pathlib.Path.home() / ".config/nvim/init.lua"),
+                    "-S",
+                    str(
+                        pathlib.Path(__file__).with_name("plan_nvim.lua")
+                    ),
+                ],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                env=environment,
+            )
+            os.close(slave)
+            try:
+                time.sleep(0.5)
+                os.write(master, b"i")
+                time.sleep(0.1)
+                os.write(master, b"\x1b[<0;10;5M\x1b[<0;10;5m")
+                time.sleep(0.1)
+                os.write(master, b"\x1b:w!\r:qa!\r")
+                proc.wait(timeout=10)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                os.close(master)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(
+                files.natural.read_text(encoding="utf-8").strip(),
+                "# note",
             )
 
     def test_plan_comment_text_is_not_sent_to_translator(self) -> None:

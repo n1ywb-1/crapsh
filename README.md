@@ -201,10 +201,10 @@ executed while translating or editing.
 - `:qa` or `<leader>pc`: cancel
 
 All normal Neovim navigation, edits, and configured AI features remain
-available. Planner mouse input is disabled to prevent terminal mouse escape
-sequences from entering the buffers. On narrow terminal widths, the two panes
-stack vertically and rebalance on resize; the shortcut help remains visible
-in the natural-language pane title.
+available. Planner mouse input is enabled, with startup terminal capability
+setup that prevents raw SGR mouse sequences from entering the buffers. The
+two panes remain vertically split and rebalance on resize; shortcut help stays
+visible in the natural-language pane title.
 
 Saved scripts and approved temporary runs use Zsh. An `F2` run requires
 explicit confirmation. Run/save are blocked until every nonblank line has a

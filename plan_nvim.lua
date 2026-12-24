@@ -5,8 +5,9 @@ local plan_cwd = assert(vim.env.CRAPSH_PLAN_CWD)
 local plan_python = assert(vim.env.CRAPSH_PLAN_PYTHON)
 local plan_client = assert(vim.env.CRAPSH_PLAN_CLIENT)
 
-vim.opt.mouse = ""
-vim.opt.mousemoveevent = false
+vim.opt.mouse = "a"
+vim.opt.mousemoveevent = true
+vim.opt.ttyfast = true
 vim.opt.equalalways = true
 
 local function edit_path(path)
@@ -29,15 +30,10 @@ vim.bo[command_buf].modifiable = false
 vim.api.nvim_set_current_win(natural_win)
 
 local function layout_planner()
-  local width = vim.o.columns
   local natural_pos = vim.api.nvim_win_get_position(natural_win)
   local command_pos = vim.api.nvim_win_get_position(command_win)
   local horizontal = natural_pos[1] ~= command_pos[1]
-  if width < 90 and not horizontal then
-    vim.api.nvim_win_call(natural_win, function()
-      vim.cmd("wincmd K")
-    end)
-  elseif width >= 90 and horizontal then
+  if horizontal then
     vim.api.nvim_win_call(natural_win, function()
       vim.cmd("wincmd H")
     end)
