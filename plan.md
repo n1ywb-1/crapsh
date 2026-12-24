@@ -9,6 +9,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 
 - failed-command diagnosis
 - partial command completion
+- placeholder-aware completion for `{{field}}` and quoted `<field>`
 - next-action planning
 - log summarization
 - context gauge

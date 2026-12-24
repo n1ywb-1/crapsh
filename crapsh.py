@@ -480,11 +480,72 @@ def cmd_fix(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def _completion_placeholder_matches(
+    command: str,
+) -> list[tuple[int, int, str]]:
+    """Return non-overlapping placeholder spans in source order."""
+    matches: list[tuple[int, int, str]] = []
+    for regex_match in re.finditer(r"\{\{([^{}]+)\}\}", command):
+        matches.append(
+            (
+                regex_match.start(),
+                regex_match.end(),
+                regex_match.group(1).strip(),
+            )
+        )
+    for quote in re.finditer(r"""(["'])(.*?)\1""", command):
+        quoted = quote.group(2)
+        for regex_match in re.finditer(r"<([^<>]+)>", quoted):
+            name = regex_match.group(1).strip()
+            start = quote.start(2) + regex_match.start()
+            end = quote.start(2) + regex_match.end()
+            matches.append((start, end, name))
+
+    spans: list[tuple[int, int, str]] = []
+    previous_end = -1
+    for match in sorted(matches):
+        start, end, name = match
+        if start >= previous_end and name:
+            spans.append(match)
+            previous_end = end
+    return spans
+
+
+def completion_placeholders(command: str) -> list[str]:
+    """Return unique placeholder labels in one command, in source order."""
+    placeholders: list[str] = []
+    for _, _, name in _completion_placeholder_matches(command):
+        if name not in placeholders:
+            placeholders.append(name)
+    return placeholders
+
+
+def completion_preserves_template(original: str, completed: str) -> bool:
+    """Return whether a completion changed only placeholder spans."""
+    parts: list[str] = []
+    cursor = 0
+    for start, end, _ in _completion_placeholder_matches(original):
+        parts.append(re.escape(original[cursor:start]))
+        parts.append(r"[^\n]+?")
+        cursor = end
+    parts.append(re.escape(original[cursor:]))
+    return re.fullmatch("".join(parts), completed) is not None
+
+
 def cmd_complete(node: Node, args: argparse.Namespace) -> int:
+    placeholders = completion_placeholders(args.buffer)
     system = (
         "Complete the partial Unix shell command. "
         "Output ONLY the completed command line, nothing else."
     )
+    if placeholders:
+        system += (
+            " Placeholder-aware mode: replace only the blank placeholder "
+            f"fields {', '.join(placeholders)} using the cwd and command "
+            "context. Preserve every other token, option, quote, pipe, and "
+            "redirection. Do not invent a value when none can be inferred; "
+            "leave that field unchanged."
+        )
     prompt = f"cwd: {args.cwd}\npartial: {args.buffer}"
     try:
         raw, node_name = generate_local(
@@ -496,6 +557,7 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
             routing_context={
                 "cwd": args.cwd,
                 "partial_command": args.buffer,
+                "placeholders": placeholders,
             },
         )
     except Exception as exc:
@@ -514,6 +576,40 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
         return 1
 
     completed = raw.splitlines()[0].strip() if raw else args.buffer
+    unresolved = completion_placeholders(completed) if placeholders else []
+    if unresolved:
+        reason = "Unresolved placeholder(s): " + ", ".join(unresolved)
+        if agent_mode():
+            print(
+                json.dumps(
+                    {
+                        "cmd": args.buffer,
+                        "reason": reason,
+                        "node": node_name,
+                    }
+                )
+            )
+        else:
+            print(f"[crapsh] {reason}", file=sys.stderr)
+        return 1
+    if placeholders and not completion_preserves_template(
+        args.buffer,
+        completed,
+    ):
+        reason = "Completion changed non-placeholder text"
+        if agent_mode():
+            print(
+                json.dumps(
+                    {
+                        "cmd": args.buffer,
+                        "reason": reason,
+                        "node": node_name,
+                    }
+                )
+            )
+        else:
+            print(f"[crapsh] {reason}", file=sys.stderr)
+        return 1
     if agent_mode():
         print(
             json.dumps(

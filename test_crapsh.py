@@ -81,7 +81,27 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
                 ),
                 "",
             )
-            if "complete" in str(system).lower():
+            prompt = next(
+                (
+                    message.get("content", "")
+                    for message in messages
+                    if message.get("role") == "user"
+                ),
+                "",
+            )
+            if (
+                "placeholder-aware mode" in str(system).lower()
+                and "cp {{source}} {{destination}}" in str(prompt)
+            ):
+                content = "cp notes.txt /tmp/"
+            elif (
+                "placeholder-aware mode" in str(system).lower()
+                and "echo {{message}}" in str(prompt)
+            ):
+                content = "printf changed"
+            elif "placeholder-aware mode" in str(system).lower():
+                content = "cp {{source}} {{destination}}"
+            elif "complete" in str(system).lower():
                 content = "git status"
             elif "shell diagnostician" in str(system).lower():
                 content = json.dumps(
@@ -342,6 +362,92 @@ class TestCrapshUnit(unittest.TestCase):
             server.server_close()
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue().strip(), "git status")
+
+    def test_local_complete_resolves_placeholders_only(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            args = argparse.Namespace(
+                cwd="/tmp",
+                buffer="cp {{source}} {{destination}}",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = crapsh.cmd_complete(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0)
+        self.assertEqual(buf.getvalue().strip(), "cp notes.txt /tmp/")
+        routing = MockOllamaHandler.last_payload["routing_hints"]
+        self.assertEqual(
+            routing["context"]["placeholders"],
+            ["source", "destination"],
+        )
+
+    def test_local_complete_rejects_unresolved_placeholders(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            args = argparse.Namespace(
+                cwd="/tmp",
+                buffer="mv {{unknown}} /tmp/",
+            )
+            errors = io.StringIO()
+            with mock.patch("sys.stderr", errors):
+                rc = crapsh.cmd_complete(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 1)
+        self.assertIn("unresolved placeholder", errors.getvalue().lower())
+
+    def test_local_complete_rejects_non_placeholder_rewrites(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            args = argparse.Namespace(
+                cwd="/tmp",
+                buffer="echo {{message}}",
+            )
+            errors = io.StringIO()
+            with mock.patch("sys.stderr", errors):
+                rc = crapsh.cmd_complete(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 1)
+        self.assertIn("changed non-placeholder text", errors.getvalue().lower())
+
+    def test_completion_placeholders_support_safe_and_quoted_forms(self) -> None:
+        self.assertEqual(
+            crapsh.completion_placeholders(
+                'curl "{{host}}/v1" -o "<output>"'
+            ),
+            ["host", "output"],
+        )
+        self.assertEqual(
+            crapsh.completion_placeholders("sort <input >output"),
+            [],
+        )
 
     def test_local_plan_prompt_includes_context(self) -> None:
         server, url = start_mock_server()

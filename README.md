@@ -161,6 +161,20 @@ Default key bindings:
 
 The completion key and chords are configurable.
 
+Completion can fill named blanks in a command:
+
+```sh
+scp {{source_file}} {{destination}}
+curl "{{api_host}}/v1/items" -o "<output_file>"
+```
+
+Prefer `{{field}}` because it is safe without shell quoting. Use `<field>` only
+inside a quoted string because unquoted angle brackets are shell redirection.
+Placeholder completion preserves the rest of the command and uses the current
+directory and prompt context to infer values. If a value cannot be inferred
+safely, the placeholder remains unresolved and the current buffer is not
+changed.
+
 ### Context gauge
 
 Show Lemur's live KV-cache usage:
