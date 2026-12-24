@@ -630,6 +630,33 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("CRAPSH_PLAN_AFTER_COMMAND", source_text)
         self.assertIn("CRAPSH_SF_AFTER_COMMAND", source_text)
 
+    def test_zsh_context_gauge_is_on_first_prompt_line(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = pathlib.Path(tmp) / "context.cache"
+            cache.write_text("ctx=256/32768\n", encoding="utf-8")
+            code = (
+                "PROMPT='user cwd\n% '\n"
+                "RPROMPT='existing'\n"
+                f'source "{zsh_file}"\n'
+                '_crapsh_context_refresh() { :; }\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                f'_CRAPSH_CONTEXT_CACHE="{cache}"\n'
+                '_crapsh_context_precmd\n'
+                'printf "PROMPT=%q\\nRPROMPT=%q\\n" "$PROMPT" "$RPROMPT"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(
+            "PROMPT=user\\ cwd\\ %F\\{cyan\\}ctx=256/32768%f",
+            proc.stdout,
+        )
+        self.assertIn("RPROMPT=existing", proc.stdout)
+
     def test_zsh_captures_combined_output(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         with tempfile.TemporaryDirectory() as tmp:

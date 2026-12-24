@@ -208,7 +208,9 @@ ctx=512/32768
 ```
 
 The Zsh prompt can display this gauge by calling the subcommand on each prompt
-with a short timeout.
+with a short timeout. For multiline prompts, the gauge is appended to the
+first prompt line, leaving the input line clear. An existing `RPROMPT` remains
+unchanged.
 
 ## Future proxy routing metadata
 

@@ -14,6 +14,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - untimed foreground `fzf` selection after planner inference
 - log summarization
 - context gauge
+- context gauge on the first line of multiline prompts
 - optional plan-after-command mode
 - optional sf-after-command mode
 - optional idle-plan mode
