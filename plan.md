@@ -63,6 +63,7 @@ Feature model overrides remain optional:
 - `CRAPSH_COMPLETION_MODEL`
 - `CRAPSH_PLAN_MODEL`
 - `CRAPSH_SUMMARIZE_MODEL`
+- `CRAPSH_SUMMARIZE_URL`
 
 When unset, all features use `CRAPSH_MODEL`.
 

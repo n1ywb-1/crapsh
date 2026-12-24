@@ -715,6 +715,28 @@ class TestCrapshUnit(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             endpoint = crapsh.load_config()
         self.assertEqual(endpoint.timeout, 300.0)
+        self.assertEqual(endpoint.model, "qwen4-swift-iq4-xs")
+
+    def test_load_config_routes_summarizer_to_aion_endpoint(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CRAPSH_URL": "http://127.0.0.1:8080",
+                "CRAPSH_MODEL": "qwen4-swift-iq4-xs",
+                "CRAPSH_SUMMARIZE_MODEL": "aion-instruct-2.3b",
+                "CRAPSH_SUMMARIZE_URL": "http://127.0.0.1:8082",
+            },
+            clear=False,
+        ):
+            endpoint = crapsh.load_config()
+        self.assertEqual(
+            endpoint.feature_models["log_summary"],
+            "aion-instruct-2.3b",
+        )
+        self.assertEqual(
+            endpoint.feature_urls["log_summary"],
+            "http://127.0.0.1:8082",
+        )
 
     def test_sigint_can_stop_inherited_ignored_inference_client(self) -> None:
         BlockingInferenceHandler.request_started.clear()
@@ -805,6 +827,38 @@ class TestCrapshUnit(unittest.TestCase):
         headers = MockOllamaHandler.last_headers
         self.assertEqual(headers["X-Crapsh-Feature"], "shell_completion")
         self.assertEqual(headers["X-Crapsh-Preferred-Model"], "qwen-coder")
+
+    def test_log_summary_routes_to_feature_endpoint(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                name="lemur",
+                url="http://127.0.0.1:1",
+                model="qwen4-swift-iq4-xs",
+                timeout=5.0,
+                api_mode="openai",
+                feature_models={
+                    "log_summary": "aion-instruct-2.3b",
+                },
+                feature_urls={
+                    "log_summary": url,
+                },
+            )
+            result = crapsh.call_local(
+                node,
+                "All tests passed.",
+                "Summarize this build/test log.",
+                task="log_summary",
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("PASS", result)
+        payload = MockOllamaHandler.last_payload
+        self.assertEqual(
+            payload["model"],
+            "aion-instruct-2.3b",
+        )
 
     def test_context_gauge_reads_live_lemur_metrics(self) -> None:
         server, url = start_mock_server()
@@ -2511,6 +2565,14 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_MODEL"], "qwen4-swift-iq4-xs")
         self.assertEqual(env["CRAPSH_ASK_MODEL"], "")
         self.assertEqual(env["CRAPSH_GEN_MODEL"], "")
+        self.assertEqual(
+            env["CRAPSH_SUMMARIZE_MODEL"],
+            "aion-instruct-2.3b",
+        )
+        self.assertEqual(
+            env["CRAPSH_SUMMARIZE_URL"],
+            "http://127.0.0.1:8082",
+        )
         self.assertEqual(env["CRAPSH_SYSTEM1_URL"], "http://127.0.0.1:8083")
         self.assertEqual(env["CRAPSH_SYSTEM1_MODEL"], "")
         self.assertNotIn("CRAPSH_T1_URL", env)

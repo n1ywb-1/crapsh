@@ -30,7 +30,8 @@ BUILT_IN = {
     "api_mode": "openai",
     "completion_model": "",
     "plan_model": "",
-    "summarize_model": "",
+    "summarize_model": "aion-instruct-2.3b",
+    "summarize_url": "http://127.0.0.1:8082",
     "fix_model": "",
     "ask_model": "",
     "gen_model": "",
@@ -74,6 +75,7 @@ class LauncherSettings:
     completion_model: str
     plan_model: str
     summarize_model: str
+    summarize_url: str
     fix_model: str
     ask_model: str
     gen_model: str
@@ -244,6 +246,12 @@ def load_settings(
         getattr(parsed, "summarize_model", None),
         _effective(parser, "summarize_model"),
     ).strip()
+    summarize_url = _environment_override(
+        environment,
+        "CRAPSH_SUMMARIZE_URL",
+        getattr(parsed, "summarize_url", None),
+        _effective(parser, "summarize_url"),
+    ).strip().rstrip("/")
     fix_model = _environment_override(
         environment,
         "CRAPSH_FIX_MODEL",
@@ -454,6 +462,7 @@ def load_settings(
         completion_model=completion_model,
         plan_model=plan_model,
         summarize_model=summarize_model,
+        summarize_url=summarize_url,
         fix_model=fix_model,
         ask_model=ask_model,
         gen_model=gen_model,
@@ -504,6 +513,7 @@ def build_environment(
             completion_model=_effective(parser, "completion_model"),
             plan_model=_effective(parser, "plan_model"),
             summarize_model=_effective(parser, "summarize_model"),
+            summarize_url=_effective(parser, "summarize_url"),
             fix_model=_effective(parser, "fix_model"),
             ask_model=_effective(parser, "ask_model"),
             gen_model=_effective(parser, "gen_model"),
@@ -554,6 +564,7 @@ def build_environment(
             "CRAPSH_COMPLETION_MODEL": settings.completion_model,
             "CRAPSH_PLAN_MODEL": settings.plan_model,
             "CRAPSH_SUMMARIZE_MODEL": settings.summarize_model,
+            "CRAPSH_SUMMARIZE_URL": settings.summarize_url,
             "CRAPSH_FIX_MODEL": settings.fix_model,
             "CRAPSH_ASK_MODEL": settings.ask_model,
             "CRAPSH_GEN_MODEL": settings.gen_model,
@@ -626,6 +637,7 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--completion-model")
     parser.add_argument("--plan-model")
     parser.add_argument("--summarize-model")
+    parser.add_argument("--summarize-url")
     parser.add_argument("--fix-model")
     parser.add_argument("--ask-model")
     parser.add_argument("--gen-model")

@@ -56,6 +56,7 @@ class Node:
     feature_models: dict[str, str] = dataclasses.field(default_factory=dict)
     system1_url: str = "http://127.0.0.1:8083"
     system1_model: str = ""
+    feature_urls: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -216,7 +217,7 @@ def cmd_models(node: Node, args: argparse.Namespace) -> int:
 
 
 def load_config() -> Node:
-    """Load the one local Lemur endpoint and feature-model overrides."""
+    """Load the local Lemur endpoints and feature-model overrides."""
     feature_models = {
         "shell_fix": os.environ.get("CRAPSH_FIX_MODEL", "").strip(),
         "shell_completion": os.environ.get(
@@ -236,6 +237,14 @@ def load_config() -> Node:
     api_mode = os.environ.get("CRAPSH_API_MODE", general_api).strip().lower()
     if api_mode not in {"openai", "ollama", "auto"}:
         api_mode = "openai"
+    summarize_model = feature_models["log_summary"]
+    summarize_url = os.environ.get(
+        "CRAPSH_SUMMARIZE_URL",
+        "",
+    ).strip().rstrip("/")
+    feature_urls = {}
+    if summarize_model and summarize_url:
+        feature_urls["log_summary"] = summarize_url
     return Node(
         name="lemur",
         url=os.environ.get("CRAPSH_URL", "http://127.0.0.1:8080").rstrip("/"),
@@ -255,6 +264,7 @@ def load_config() -> Node:
             "CRAPSH_SYSTEM1_MODEL",
             "",
         ).strip(),
+        feature_urls=feature_urls,
     )
 
 
@@ -268,6 +278,11 @@ def ensure_state_dir() -> None:
 def model_for_feature(node: Node, task: str) -> str:
     """Return the feature model or the local endpoint default."""
     return node.feature_models.get(task, node.model)
+
+
+def url_for_feature(node: Node, task: str) -> str:
+    """Return the feature endpoint or the Lemur default endpoint."""
+    return node.feature_urls.get(task, node.url).rstrip("/")
 
 
 def routing_hints(
@@ -350,6 +365,7 @@ def call_ollama_api(
     """Call the local Ollama-compatible /api/generate endpoint."""
     hints = routing_hints(node, task, routing_context)
     model = model_for_feature(node, task)
+    base_url = url_for_feature(node, task)
     payload: dict[str, typing.Any] = {
         "model": model,
         "prompt": prompt,
@@ -362,7 +378,7 @@ def call_ollama_api(
         payload["format"] = "json"
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
-        f"{node.url}/api/generate",
+        f"{base_url}/api/generate",
         data=data,
         headers={
             "Content-Type": "application/json",
@@ -392,7 +408,7 @@ def call_openai(
     del json_mode
     hints = routing_hints(node, task, routing_context)
     model = model_for_feature(node, task)
-    base_url = node.url.rstrip("/")
+    base_url = url_for_feature(node, task)
     endpoint = (
         f"{base_url}/chat/completions"
         if base_url.endswith("/v1")

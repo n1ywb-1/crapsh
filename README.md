@@ -48,6 +48,7 @@ api_mode = openai
 completion_model =
 plan_model =
 summarize_model =
+summarize_url =
 fix_model =
 ask_model =
 gen_model =
@@ -80,6 +81,7 @@ export CRAPSH_API_MODE=openai
 export CRAPSH_COMPLETION_MODEL=qwen-coder
 export CRAPSH_PLAN_MODEL=qwen-plan
 export CRAPSH_SUMMARIZE_MODEL=aion-instruct-2.3b
+export CRAPSH_SUMMARIZE_URL=http://127.0.0.1:8082
 export CRAPSH_FIX_MODEL=qwen-fix
 export CRAPSH_ASK_MODEL=qwen-ask
 export CRAPSH_GEN_MODEL=qwen-gen
@@ -87,10 +89,10 @@ export CRAPSH_SYSTEM1_URL=http://127.0.0.1:8083
 export CRAPSH_SYSTEM1_MODEL=julia1
 ```
 
-`aion-instruct-2.3b` is an example alias, not an implicit download or profile.
-Set `CRAPSH_SUMMARIZE_MODEL` only to an exact lifecycle alias that is already
-loaded and verified. The model switch is explicit; crapsh does not hot-swap
-server weights.
+Set `CRAPSH_SUMMARIZE_MODEL` or another feature override only to an exact
+lifecycle alias that is already loaded and verified. Aion is a separate
+text/summarization endpoint, not a replacement for the Qwen4 general model.
+The model switch is explicit; crapsh does not hot-swap server weights.
 
 ## Launcher
 
@@ -143,8 +145,10 @@ ikllama-start qwen35-9b-q4km
 ikllama-stop
 ```
 
-Omitting the argument to `ikllama-start` starts the measured default profile
-`qwen4-swift-iq4-xs`. Selecting a profile from `model` queues the root-owned
+Omitting the argument to `ikllama-start` starts the Qwen4 default profile
+`qwen4-swift-iq4-xs`. Aion remains available as a separate
+`aion-instruct-2.3b` profile on its own endpoint.
+Selecting a profile from `model` queues the root-owned
 `/usr/local/sbin/ikllamaactivate` helper without `sudo` or an interactive
 password:
 

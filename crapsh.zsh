@@ -872,6 +872,7 @@ ikllama-stop() {
 
 ikllama-status() {
   systemctl status --no-pager \
+    ikllama@aion-instruct-2.3b.service \
     ikllama@qwen4-swift-iq4-xs.service \
     ikllama@qwen35-9b-q4km.service \
     ikllama@qwen35-4b-q4km.service
