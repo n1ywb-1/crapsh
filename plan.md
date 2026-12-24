@@ -11,6 +11,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - partial command completion
 - placeholder-aware completion for `{{field}}` and quoted `<field>`
 - next-action planning
+- untimed foreground `fzf` selection after planner inference
 - log summarization
 - context gauge
 - optional plan-after-command mode

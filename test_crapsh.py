@@ -574,11 +574,16 @@ class TestCrapshUnit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
             fake_client.write_text(
-                'print("git status")\n',
+                (
+                    'import json\n'
+                    'print(json.dumps({"node": "test", "actions": '
+                    '[{"label": "Check status", "cmd": "git status"}]}))\n'
+                ),
                 encoding="utf-8",
             )
             code = (
                 'zle() { :; }\n'
+                'fzf() { head -n 1; }\n'
                 f'source "{zsh_file}"\n'
                 f'CRAPSH_PY="{fake_client}"\n'
                 f'CRAPSH_STATE_DIR="{tmp}"\n'
@@ -593,6 +598,17 @@ class TestCrapshUnit(unittest.TestCase):
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("BUFFER=git status", proc.stdout)
+
+    def test_zsh_planner_opens_fzf_after_inference_finishes(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn('"$CRAPSH_PY" plan', source_text)
+        self.assertIn("_crapsh_choose_plan_action", source_text)
+        self.assertNotIn('"$CRAPSH_PY" tui', source_text)
+        python_source = pathlib.Path(__file__).with_name("crapsh.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("timeout=30", python_source)
 
     def test_zsh_inference_can_be_cancelled_explicitly(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

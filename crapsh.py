@@ -789,9 +789,8 @@ def cmd_tui(node: Node, args: argparse.Namespace) -> int:
                 input="\n".join(lines),
                 text=True,
                 capture_output=True,
-                timeout=30,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except OSError as exc:
             print(f"[crapsh] fzf unavailable: {exc}", file=sys.stderr)
             return 1
         chosen = proc.stdout.strip()

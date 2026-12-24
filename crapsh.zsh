@@ -295,6 +295,35 @@ _crapsh_interrupt_widget() {
   zle send-break
 }
 
+_crapsh_choose_plan_action() {
+  local plan_json="$1"
+  local menu
+  menu="$(printf "%s" "$plan_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print("%s :: %s" % (a.get("label", "action"), a.get("cmd", ""))) for a in d.get("actions", [])]')"
+  REPLY=""
+  if [[ -z "$menu" ]]; then
+    return 1
+  fi
+  menu+=$'\n'"Return to prompt :: "
+
+  if (( $+functions[fzf] )) || (( $+commands[fzf] )); then
+    zle -I
+    local selected
+    selected="$(printf "%s\n" "$menu" | fzf \
+      --prompt='crapsh> ' \
+      --height=40% \
+      --reverse)"
+    local rc=$?
+    (( rc == 0 )) || return $rc
+    if [[ "$selected" == *" :: "* ]]; then
+      REPLY="${selected#* :: }"
+    fi
+    return 0
+  fi
+
+  print -r -- "$menu"
+  return 1
+}
+
 # ZLE widget: Ctrl+G opens Tier 1 next-action TUI
 _crapsh_tui_widget() {
   local git_st=""
@@ -307,23 +336,24 @@ _crapsh_tui_widget() {
   fi
   local tui_output="${CRAPSH_STATE_DIR}/tui.$$.out"
   _crapsh_run_spinner "$tui_output" "crapsh: planning" \
-    python3 "$CRAPSH_PY" tui \
+    python3 "$CRAPSH_PY" plan \
     --cwd "$PWD" \
     --last-cmd "$_CRAPSH_LAST_CMD" \
     --exit-code "$_CRAPSH_LAST_EXIT" \
     --git-status "$git_st" \
     --history "$history_text" \
-    --output-tail "$output_tail" \
-    --force-tui
+    --output-tail "$output_tail"
   local spinner_rc=$?
-  local chosen
-  chosen=""
+  local plan_json=""
   if (( spinner_rc == 0 )); then
-    chosen="$(cat -- "$tui_output" 2>/dev/null)"
+    plan_json="$(cat -- "$tui_output" 2>/dev/null)"
   fi
   rm -f -- "$tui_output"
-  if [[ -n "$chosen" ]]; then
-    BUFFER="$chosen"
+  if [[ -n "$plan_json" ]]; then
+    _crapsh_choose_plan_action "$plan_json"
+  fi
+  if [[ -n "${REPLY:-}" ]]; then
+    BUFFER="$REPLY"
     CURSOR=${#BUFFER}
   fi
   zle reset-prompt

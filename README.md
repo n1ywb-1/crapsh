@@ -129,6 +129,11 @@ The planner receives:
 - 40-line tail of the last combined stdout/stderr output
 - latest saved digest
 
+The Lemur request shows the animated planning status, then the `fzf` menu
+opens as a separate foreground interaction. The menu has no fixed timeout:
+it remains available until a suggestion is selected or the user returns to
+the prompt. Cancelling the menu leaves the command buffer unchanged.
+
 Set `CRAPSH_PLAN_AFTER_COMMAND=1` or
 `plan_after_command = true` to print a short plan after every command.
 This is opt-in and sequential.
