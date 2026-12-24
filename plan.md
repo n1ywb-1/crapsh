@@ -30,7 +30,10 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - active and queued translations restart once per line
 - next-action planning
 - untimed foreground `fzf` selection after planner inference
-- log summarization
+- exit-code-aware log summarization
+- small-model pass/fail/unclear classification for contradictory or
+  missing-exit evidence
+- no automatic Swift Qwen4 diagnosis or repair during summarization
 - context gauge
 - two-line prompt with metadata/context above the editable prompt
 - optional plan-after-command mode
@@ -62,6 +65,14 @@ Feature model overrides remain optional:
 - `CRAPSH_SUMMARIZE_MODEL`
 
 When unset, all features use `CRAPSH_MODEL`.
+
+`CRAPSH_SUMMARIZE_MODEL` may point at an explicitly activated Aion profile,
+but the alias must be loaded and verified before use. Nonzero exit codes remain
+authoritative without any outcome-classifier call. Zero exits are candidate
+passes and call the existing System One `maybe` probability only when summary
+or raw evidence contains contradiction or failure markers. Missing exit codes
+may be classified as pass, fail, or unclear, but cannot be silently promoted
+to pass.
 
 ## Idle and automatic modes
 

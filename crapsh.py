@@ -614,6 +614,92 @@ def bound_summary_prompt(text: str, max_chars: int = 24000) -> str:
     return marker + text[-available:]
 
 
+def deterministic_summary_status(exit_code: int | None) -> str:
+    """Return the authoritative status implied by one Unix exit code."""
+    if exit_code is None:
+        return "unknown"
+    if exit_code == 0:
+        return "pass"
+    return "fail"
+
+
+def summary_has_failure_text(summary: str, raw_evidence: str) -> bool:
+    """Return whether text contains failure markers worth classification."""
+    evidence = f"{summary}\n{raw_evidence}"
+    evidence = re.sub(
+        r"\b0\s+(?:errors?|failures?)\b",
+        "",
+        evidence,
+        flags=re.IGNORECASE,
+    )
+    evidence = re.sub(
+        r"\bno\s+(?:errors?|failures?)\b",
+        "",
+        evidence,
+        flags=re.IGNORECASE,
+    )
+    return re.search(
+        (
+            r"\b(?:fail(?:ed|ure|ures|ing)?|fatal|exception|panic|"
+            r"errors?|not\s+ok)\b"
+        ),
+        evidence,
+        flags=re.IGNORECASE,
+    ) is not None
+
+
+def summary_needs_outcome_classification(
+    exit_code: int | None,
+    summary: str,
+    raw_evidence: str,
+) -> bool:
+    """Return whether one summary needs a small-model outcome check."""
+    if exit_code is not None:
+        return (
+            exit_code == 0
+            and summary_has_failure_text(summary, raw_evidence)
+        )
+    return bool(summary.strip() or raw_evidence.strip())
+
+
+def maybe_probability_to_outcome(probability: float) -> str:
+    """Map a System One yes/no probability to a pass/fail/unclear outcome."""
+    if not math.isfinite(probability):
+        return "unclear"
+    if probability >= 0.75:
+        return "pass"
+    if probability <= 0.25:
+        return "fail"
+    return "unclear"
+
+
+def classify_summary_outcome(
+    node: Node,
+    *,
+    summary: str,
+    raw_evidence: str,
+    exit_code: int | None,
+    cmd: str,
+    cwd: str,
+) -> str:
+    """Classify ambiguous evidence through the purpose-built System One."""
+    piped_context = (
+        "summary:\n"
+        f"{bound_summary_prompt(summary, 4000)}\n"
+        "raw_evidence:\n"
+        f"{bound_summary_prompt(raw_evidence, 4000)}"
+    )
+    payload = build_maybe_payload(
+        question="Does the evidence support a successful command result?",
+        cwd=cwd,
+        piped_context=piped_context,
+        last_cmd=cmd,
+        exit_code=exit_code,
+    )
+    probability = call_maybe(node, payload)
+    return maybe_probability_to_outcome(probability)
+
+
 def cmd_fix(node: Node, args: argparse.Namespace) -> int:
     stderr_text = ""
     if args.stderr_file and pathlib.Path(args.stderr_file).exists():
@@ -827,16 +913,47 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
         encoding="utf-8",
         errors="replace",
     ).splitlines()
+    raw_text = "\n".join(lines)
+    exit_code = getattr(args, "exit_code", None)
+    if exit_code is not None:
+        try:
+            exit_code = int(exit_code)
+        except (TypeError, ValueError):
+            exit_code = None
+    cmd = str(getattr(args, "cmd", "")).strip()
+    cwd = str(getattr(args, "cwd", "")).strip()
+    exit_label = (
+        str(exit_code) if exit_code is not None else "unknown"
+    )
+
     if len(lines) <= args.threshold:
-        digest = "\n".join(lines)
+        status = deterministic_summary_status(exit_code)
+        if summary_needs_outcome_classification(
+            exit_code,
+            "",
+            raw_text,
+        ):
+            try:
+                status = classify_summary_outcome(
+                    node,
+                    summary="",
+                    raw_evidence=raw_text,
+                    exit_code=exit_code,
+                    cmd=cmd,
+                    cwd=cwd or str(log_path.parent),
+                )
+            except (RuntimeError, ValueError):
+                status = "unclear"
+        digest = raw_text
         LAST_DIGEST.write_text(digest, encoding="utf-8")
+        print(f"status={status} exit_code={exit_label}")
         print(digest)
         return 0
 
     system = (
-        "Produce a crisp 5-10 line engineering digest of this build/test "
-        "log. State pass/fail, top errors with file:line if present, "
-        "and nothing else."
+        "Summarize this build/test log. Produce a crisp 5-10 line "
+        "engineering digest. State pass/fail evidence, top errors with "
+        "file:line if present, and nothing else."
     )
     prompt = bound_summary_prompt(
         "\n".join(lines[-5000:])
@@ -849,17 +966,40 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
             json_mode=False,
             task="log_summary",
             routing_context={
-                "cwd": str(log_path.parent),
+                "cwd": cwd or str(log_path.parent),
                 "line_count": len(lines),
                 "log_file": str(log_path),
+                "cmd": cmd,
+                "exit_code": exit_code,
             },
         )
     except Exception as exc:
+        status = deterministic_summary_status(exit_code)
+        print(f"status={status} exit_code={exit_label}")
         print(f"[crapsh] Summarization failed: {exc}", file=sys.stderr)
         return 1
 
+    status = deterministic_summary_status(exit_code)
+    if summary_needs_outcome_classification(
+        exit_code,
+        digest,
+        raw_text,
+    ):
+        try:
+            status = classify_summary_outcome(
+                node,
+                summary=digest,
+                raw_evidence=raw_text,
+                exit_code=exit_code,
+                cmd=cmd,
+                cwd=cwd or str(log_path.parent),
+            )
+        except (RuntimeError, ValueError):
+            status = "unclear"
+
     header = (
-        f"[crapsh firewall: {len(lines)} lines -> digest via "
+        f"[crapsh firewall: {len(lines)} lines -> "
+        f"status={status} exit_code={exit_label} digest via "
         f"{node_name} | raw: {log_path}]"
     )
     output = f"{header}\n{digest}"
@@ -1851,7 +1991,7 @@ def build_maybe_payload(
     piped_context: str,
     recent_maybe: str = "",
     last_cmd: str = "",
-    exit_code: int = 0,
+    exit_code: int | None = 0,
     git_status: str = "",
     history: str = "",
     output_tail: str = "",
@@ -1865,7 +2005,7 @@ def build_maybe_payload(
         f"piped_context:\n{piped_context or '(none)'}\n"
         f"question:\n{question}\n"
         f"last_cmd: {last_cmd or '(none)'}\n"
-        f"exit_code: {exit_code}\n"
+        f"exit_code: {exit_code if exit_code is not None else 'unknown'}\n"
         f"git_status: {git_status or '(none)'}\n"
         f"history:\n{history or '(none)'}\n"
         f"last_output_tail:\n{output_tail or '(none)'}\n"
@@ -3040,6 +3180,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum = sub.add_parser("summarize")
     p_sum.add_argument("--log-file", required=True)
     p_sum.add_argument("--threshold", type=int, default=100)
+    p_sum.add_argument("--exit-code", type=int)
+    p_sum.add_argument("--cmd", default="")
+    p_sum.add_argument("--cwd", default=".")
+    p_sum.add_argument("--git-status", default="")
+    p_sum.add_argument("--history", default="")
+    p_sum.add_argument("--output-tail", default="")
 
     p_context = sub.add_parser("context")
     p_context.add_argument("--timeout", type=float, default=0.3)

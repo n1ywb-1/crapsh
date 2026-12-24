@@ -33,6 +33,7 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
 
     last_payload: dict[str, typing.Any] = {}
     last_headers: dict[str, str] = {}
+    last_path: str = ""
 
     def do_GET(self) -> None:
         if self.path == "/health":
@@ -70,6 +71,7 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         type(self).last_payload = body
         type(self).last_headers = dict(self.headers.items())
+        type(self).last_path = self.path
 
         if self.path == "/api/generate":
             prompt = body.get("prompt", "")
@@ -103,7 +105,10 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
                 ),
                 "",
             )
-            if (
+            if "summarizer_failure" in str(prompt).lower():
+                self.send_error(500)
+                return
+            elif (
                 "placeholder-aware mode" in str(system).lower()
                 and "cp {{source}} {{destination}}" in str(prompt)
             ):
@@ -142,7 +147,15 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
             elif "code generation" in str(system).lower():
                 content = "def add(a, b):\n    return a + b\n"
             elif "summarize" in str(system).lower():
-                content = "PASS: 0 errors"
+                if (
+                    "fail:" in str(prompt).lower()
+                    or "failed" in str(prompt).lower()
+                    or "failure" in str(prompt).lower()
+                    or "fatal" in str(prompt).lower()
+                ):
+                    content = "FAIL: parser tests failed"
+                else:
+                    content = "PASS: 0 errors"
             else:
                 content = "git status"
             payload = json.dumps(
@@ -234,7 +247,18 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
                 ).encode("utf-8")
             else:
                 noul = 0.82
-                if "delete" in instructions or "destructive" in instructions:
+                if "successful command result" in instructions:
+                    state = str(body.get("state", "")).lower()
+                    if (
+                        "fail:" in state
+                        or " failed" in state
+                        or " failure" in state
+                        or " fatal" in state
+                        or " exception" in state
+                        or " error:" in state
+                    ):
+                        noul = 0.12
+                elif "delete" in instructions or "destructive" in instructions:
                     noul = 0.91
                 elif "read-only" in instructions:
                     noul = 0.18
@@ -308,6 +332,343 @@ class TestCrapshUnit(unittest.TestCase):
         bounded = crapsh.bound_summary_prompt(long_text)
         self.assertLessEqual(len(bounded), 24000)
         self.assertIn("[... earlier content omitted ...]", bounded)
+
+    def test_summary_status_uses_exit_code(self) -> None:
+        self.assertEqual(
+            crapsh.deterministic_summary_status(0),
+            "pass",
+        )
+        self.assertEqual(
+            crapsh.deterministic_summary_status(2),
+            "fail",
+        )
+        self.assertEqual(
+            crapsh.deterministic_summary_status(None),
+            "unknown",
+        )
+
+    def test_summary_classification_is_bounded_to_ambiguity(self) -> None:
+        self.assertTrue(
+            crapsh.summary_needs_outcome_classification(
+                0,
+                "FAIL: parser tests failed",
+                "FAILED parser_test",
+            )
+        )
+        self.assertFalse(
+            crapsh.summary_needs_outcome_classification(
+                0,
+                "PASS: 0 errors",
+                "All parser tests passed",
+            )
+        )
+        self.assertFalse(
+            crapsh.summary_needs_outcome_classification(
+                2,
+                "PASS: 0 errors",
+                "Build passed",
+            )
+        )
+        self.assertTrue(
+            crapsh.summary_needs_outcome_classification(
+                None,
+                "FAIL: parser tests failed",
+                "FAILED parser_test",
+            )
+        )
+
+    def test_maybe_probability_maps_to_outcome_bands(self) -> None:
+        self.assertEqual(
+            crapsh.maybe_probability_to_outcome(0.82),
+            "pass",
+        )
+        self.assertEqual(
+            crapsh.maybe_probability_to_outcome(0.12),
+            "fail",
+        )
+        self.assertEqual(
+            crapsh.maybe_probability_to_outcome(0.50),
+            "unclear",
+        )
+
+    def test_summarize_parser_accepts_exit_context(self) -> None:
+        args = crapsh.build_parser().parse_args(
+            [
+                "summarize",
+                "--log-file",
+                "/tmp/build.log",
+                "--threshold",
+                "100",
+                "--exit-code",
+                "2",
+                "--cmd",
+                "make -j8",
+            ]
+        )
+        self.assertEqual(args.subcmd, "summarize")
+        self.assertEqual(args.exit_code, 2)
+        self.assertEqual(args.cmd, "make -j8")
+
+    def test_summarize_nonzero_exit_overrides_pass_text(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                {},
+                url,
+                "julia1",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                log_file = pathlib.Path(tmp) / "build.log"
+                log_file.write_text(
+                    "\n".join(["Build output", *["detail"] * 101]),
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    log_file=log_file,
+                    threshold=100,
+                    exit_code=2,
+                    cmd="make -j8",
+                    cwd="/tmp/project",
+                    git_status="M crapsh.py",
+                    history="make -j8",
+                    output_tail="Build output",
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_summarize(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0)
+        self.assertIn("status=fail", buf.getvalue())
+        self.assertIn("exit_code=2", buf.getvalue())
+        self.assertEqual(
+            MockOllamaHandler.last_path,
+            "/v1/chat/completions",
+        )
+
+    def test_summarize_failure_preserves_nonzero_status(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                {},
+                url,
+                "julia1",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                log_file = pathlib.Path(tmp) / "build.log"
+                log_file.write_text(
+                    "\n".join(
+                        ["SUMMARIZER_FAILURE", *["detail"] * 101]
+                    ),
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    log_file=log_file,
+                    threshold=100,
+                    exit_code=2,
+                    cmd="make -j8",
+                    cwd="/tmp/project",
+                    git_status="M crapsh.py",
+                    history="make -j8",
+                    output_tail="SUMMARIZER_FAILURE",
+                )
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with redirect_stdout(stdout), mock.patch(
+                    "sys.stderr",
+                    stderr,
+                ):
+                    rc = crapsh.cmd_summarize(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 1)
+        self.assertIn("status=fail", stdout.getvalue())
+        self.assertIn("exit_code=2", stdout.getvalue())
+        self.assertIn("Summarization failed", stderr.getvalue())
+
+    def test_summarize_zero_exit_without_contradiction_is_pass(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                {},
+                url,
+                "julia1",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                log_file = pathlib.Path(tmp) / "build.log"
+                log_file.write_text(
+                    "\n".join(["All tests passed", *["detail"] * 101]),
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    log_file=log_file,
+                    threshold=100,
+                    exit_code=0,
+                    cmd="make test",
+                    cwd="/tmp/project",
+                    git_status="",
+                    history="make test",
+                    output_tail="All tests passed",
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_summarize(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0)
+        self.assertIn("status=pass", buf.getvalue())
+        self.assertIn("exit_code=0", buf.getvalue())
+        self.assertEqual(
+            MockOllamaHandler.last_path,
+            "/v1/chat/completions",
+        )
+
+    def test_summarize_zero_exit_contradiction_uses_maybe(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                {},
+                url,
+                "julia1",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                log_file = pathlib.Path(tmp) / "build.log"
+                log_file.write_text(
+                    "\n".join(
+                        ["FAIL: parser tests failed", *["detail"] * 101]
+                    ),
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    log_file=log_file,
+                    threshold=100,
+                    exit_code=0,
+                    cmd="make test",
+                    cwd="/tmp/project",
+                    git_status="M crapsh.py",
+                    history="make test",
+                    output_tail="FAIL: parser tests failed",
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_summarize(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0)
+        self.assertIn("status=fail", buf.getvalue())
+        self.assertIn("exit_code=0", buf.getvalue())
+        self.assertIn(
+            "successful command result",
+            str(MockOllamaHandler.last_payload),
+        )
+
+    def test_summarize_missing_exit_classifies_maybe(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                {},
+                url,
+                "julia1",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                log_file = pathlib.Path(tmp) / "build.log"
+                log_file.write_text(
+                    "\n".join(
+                        ["FAIL: parser tests failed", *["detail"] * 101]
+                    ),
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    log_file=log_file,
+                    threshold=100,
+                    exit_code=None,
+                    cmd="make test",
+                    cwd="/tmp/project",
+                    git_status="M crapsh.py",
+                    history="make test",
+                    output_tail="FAIL: parser tests failed",
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_summarize(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0)
+        self.assertIn("status=fail", buf.getvalue())
+        self.assertIn("exit_code=unknown", buf.getvalue())
+
+    def test_summarize_contradiction_classifier_failure_is_unclear(
+        self,
+    ) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                {},
+                "http://127.0.0.1:1",
+                "julia1",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                log_file = pathlib.Path(tmp) / "build.log"
+                log_file.write_text(
+                    "\n".join(
+                        ["FAIL: parser tests failed", *["detail"] * 101]
+                    ),
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    log_file=log_file,
+                    threshold=100,
+                    exit_code=0,
+                    cmd="make test",
+                    cwd="/tmp/project",
+                    git_status="M crapsh.py",
+                    history="make test",
+                    output_tail="FAIL: parser tests failed",
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_summarize(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0)
+        self.assertIn("status=unclear", buf.getvalue())
+        self.assertIn("exit_code=0", buf.getvalue())
 
     def test_load_config_is_single_local_endpoint(self) -> None:
         with mock.patch.dict(
@@ -2893,6 +3254,49 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("_crapsh_idle_cancel", source_text)
         self.assertIn("CRAPSH_PLAN_AFTER_COMMAND", source_text)
         self.assertIn("CRAPSH_SF_AFTER_COMMAND", source_text)
+
+    def test_zsh_sf_forwards_exit_context_to_summarizer(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            args_marker = pathlib.Path(tmp) / "args.txt"
+            output_file = pathlib.Path(tmp) / "output.log"
+            output_file.write_text(
+                "FAILED parser test\n" + "detail\n" * 101,
+                encoding="utf-8",
+            )
+            fake_client.write_text(
+                (
+                    'import sys\n'
+                    f'open("{args_marker}", "w").write(" ".join(sys.argv[1:]))\n'
+                    'print("status=fail exit_code=2")\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'CRAPSH_SF_AFTER_COMMAND=1\n'
+                f'_CRAPSH_OUTPUT_FILE="{output_file}"\n'
+                '_CRAPSH_LAST_CMD="make -j8"\n'
+                '_crapsh_sf_after_command 2\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            arguments = args_marker.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("status=fail exit_code=2", proc.stdout)
+        self.assertIn("summarize --log-file", arguments)
+        self.assertIn("--exit-code 2", arguments)
+        self.assertIn("--cmd make -j8", arguments)
+        self.assertIn("--cwd ", arguments)
+        self.assertIn("--git-status", arguments)
+        self.assertIn("--history", arguments)
+        self.assertIn("--output-tail", arguments)
 
     def test_zsh_context_gauge_is_on_first_prompt_line(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

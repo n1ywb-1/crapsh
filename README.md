@@ -79,13 +79,18 @@ export CRAPSH_TIMEOUT=300
 export CRAPSH_API_MODE=openai
 export CRAPSH_COMPLETION_MODEL=qwen-coder
 export CRAPSH_PLAN_MODEL=qwen-plan
-export CRAPSH_SUMMARIZE_MODEL=qwen-summary
+export CRAPSH_SUMMARIZE_MODEL=aion-instruct-2.3b
 export CRAPSH_FIX_MODEL=qwen-fix
 export CRAPSH_ASK_MODEL=qwen-ask
 export CRAPSH_GEN_MODEL=qwen-gen
 export CRAPSH_SYSTEM1_URL=http://127.0.0.1:8083
 export CRAPSH_SYSTEM1_MODEL=julia1
 ```
+
+`aion-instruct-2.3b` is an example alias, not an implicit download or profile.
+Set `CRAPSH_SUMMARIZE_MODEL` only to an exact lifecycle alias that is already
+loaded and verified. The model switch is explicit; crapsh does not hot-swap
+server weights.
 
 ## Launcher
 
@@ -453,6 +458,26 @@ The original exit status is preserved.
 Set `CRAPSH_SF_AFTER_COMMAND=1` or
 `sf_after_command = true` to summarize failures or logs longer than 100 lines
 after every capturable command.
+
+Summaries use `summarize_model` through the existing Lemur
+OpenAI-compatible endpoint. If that alias is an Aion profile, Aion performs
+only the text digest. It does not replace Swift Qwen4 for shell repair,
+command generation, source QA, or failed-command diagnosis.
+
+The Unix exit code is authoritative:
+
+- exit code `0` reports `status=pass`;
+- a nonzero exit reports `status=fail` and never calls the outcome classifier;
+- no exit code reports `status=unknown` unless evidence classifies it
+  further.
+
+If a zero exit or missing exit code has contradictory failure text, crapsh
+optionally asks the purpose-built System One endpoint whether the evidence
+supports success. The classifier receives both the text summary and a bounded
+raw tail. Its probability is mapped to `pass`, `fail`, or `unclear`:
+`>=75%` pass, `<=25%` fail, and values between 25% and 75% unclear. A classifier
+failure also produces `unclear` instead of silently converting contradictory
+evidence to pass.
 
 ### Next-action planner
 

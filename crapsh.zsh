@@ -105,9 +105,23 @@ _crapsh_sf_after_command() {
   line_count="$(wc -l < "$_CRAPSH_OUTPUT_FILE" 2>/dev/null)"
   if (( exit_code != 0 )) || (( line_count > 100 )); then
     _crapsh_spinner_start "crapsh: summarizing..."
+    local git_st=""
+    git_st="$(git status -s 2>/dev/null | head -n 10)"
+    local history_text=""
+    history_text="$(fc -ln -10 2>/dev/null)"
+    local output_tail=""
+    if [[ -n "$_CRAPSH_OUTPUT_FILE" && -s "$_CRAPSH_OUTPUT_FILE" ]]; then
+      output_tail="$(tail -n 40 "$_CRAPSH_OUTPUT_FILE" 2>/dev/null)"
+    fi
     python3 "$CRAPSH_PY" summarize \
       --log-file "$_CRAPSH_OUTPUT_FILE" \
-      --threshold 100
+      --threshold 100 \
+      --exit-code "$exit_code" \
+      --cmd "$_CRAPSH_LAST_CMD" \
+      --cwd "$PWD" \
+      --git-status "$git_st" \
+      --history "$history_text" \
+      --output-tail "$output_tail"
     _crapsh_spinner_stop
   fi
 }
@@ -341,7 +355,20 @@ sf() {
   "$@" > >(tee "$log_file") 2>&1
   local rc=$?
   if (( rc != 0 )) || (( $(wc -l < "$log_file") > 100 )); then
-    python3 "$CRAPSH_PY" summarize --log-file "$log_file"
+    local git_st=""
+    git_st="$(git status -s 2>/dev/null | head -n 10)"
+    local history_text=""
+    history_text="$(fc -ln -10 2>/dev/null)"
+    local output_tail=""
+    output_tail="$(tail -n 40 "$log_file" 2>/dev/null)"
+    python3 "$CRAPSH_PY" summarize \
+      --log-file "$log_file" \
+      --exit-code "$rc" \
+      --cmd "$*" \
+      --cwd "$PWD" \
+      --git-status "$git_st" \
+      --history "$history_text" \
+      --output-tail "$output_tail"
   fi
   return $rc
 }
