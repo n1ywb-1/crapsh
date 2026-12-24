@@ -550,6 +550,92 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("instead of inventing details", system)
         self.assertIn("rg, grep, or find", system)
 
+    def test_ask_reuses_bounded_per_shell_conversation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            history_file = pathlib.Path(tmp) / "ask.history.json"
+            server, url = start_mock_server()
+            try:
+                node = crapsh.Node(
+                    "lemur",
+                    url,
+                    "qwen4-swift-iq3-s",
+                    5.0,
+                    "openai",
+                )
+                for question in (
+                    "what is the repo status?",
+                    "what did I ask before?",
+                ):
+                    args = argparse.Namespace(
+                        cwd="/tmp",
+                        question=question,
+                        conversation_file=history_file,
+                        reset=False,
+                        last_cmd="git status",
+                        exit_code=0,
+                        git_status="M file",
+                        history="git status",
+                        output_tail="",
+                    )
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(crapsh.cmd_ask(node, args), 0)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+            history = crapsh.load_ask_history(history_file)
+            self.assertEqual(len(history), 2)
+            self.assertEqual(
+                history[0]["question"],
+                "what is the repo status?",
+            )
+            messages = MockOllamaHandler.last_payload["messages"]
+            user = next(
+                message["content"]
+                for message in messages
+                if message["role"] == "user"
+            )
+            self.assertIn("Q: what is the repo status?", user)
+            self.assertIn("Use git status to inspect the worktree.", user)
+            self.assertEqual(history_file.stat().st_mode & 0o777, 0o600)
+
+    def test_ask_history_stays_bounded(self) -> None:
+        history = [
+            {
+                "question": f"question {index} " + ("x" * 2000),
+                "answer": "answer",
+                "commands": "",
+            }
+            for index in range(8)
+        ]
+        formatted = crapsh.format_ask_history(
+            history[-crapsh.ASK_HISTORY_LIMIT :]
+        )
+        self.assertLessEqual(
+            len(formatted),
+            crapsh.ASK_HISTORY_MAX_CHARS,
+        )
+        self.assertIn("question 7", formatted)
+        self.assertIn("earlier ask turns omitted", formatted)
+
+    def test_ask_reset_clears_only_conversation_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            history_file = pathlib.Path(tmp) / "ask.history.json"
+            history_file.write_text("[]", encoding="utf-8")
+            args = argparse.Namespace(
+                conversation_file=history_file,
+                reset=True,
+                question="",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = crapsh.cmd_ask(
+                    crapsh.Node("lemur", "http://127.0.0.1:1", "x", 1),
+                    args,
+                )
+            self.assertEqual(rc, 0)
+            self.assertFalse(history_file.exists())
+
     def test_ask_choices_are_normalized_for_menu(self) -> None:
         self.assertEqual(
             crapsh.clean_ask_actions(
@@ -923,10 +1009,12 @@ class TestCrapshUnit(unittest.TestCase):
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         with tempfile.TemporaryDirectory() as tmp:
             fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            marker = pathlib.Path(tmp) / "args.txt"
             fake_client.write_text(
                 (
                     'import json\n'
                     'import sys\n'
+                    f'open("{marker}", "w").write(" ".join(sys.argv[1:]))\n'
                     'last = sys.argv[sys.argv.index("--last-cmd") + 1]\n'
                     'print(json.dumps({"node": "test", '
                     '"answer": "LAST=" + last, "actions": '
@@ -953,9 +1041,12 @@ class TestCrapshUnit(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
+            arguments = marker.read_text(encoding="utf-8")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("LAST=git status", proc.stdout)
         self.assertIn("QUEUED=git status", proc.stdout)
+        self.assertIn("--conversation-file", arguments)
+        self.assertIn("ask.history.", arguments)
 
     def test_zsh_plan_alias_launches_editor(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

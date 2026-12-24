@@ -335,8 +335,15 @@ _crapsh_choose_plan_action() {
 }
 
 ask() {
+  local conversation_file="${CRAPSH_STATE_DIR}/ask.history.$$.json"
+  if (( $# == 1 )) && [[ "$1" == "--reset" ]]; then
+    python3 "$CRAPSH_PY" ask \
+      --reset \
+      --conversation-file "$conversation_file"
+    return $?
+  fi
   (( $# > 0 )) || {
-    print -u2 "usage: ask question..."
+    print -u2 "usage: ask question... | ask --reset"
     return 2
   }
 
@@ -355,6 +362,7 @@ ask() {
     python3 "$CRAPSH_PY" ask \
     --cwd "$PWD" \
     --question "$question" \
+    --conversation-file "$conversation_file" \
     --last-cmd "$_CRAPSH_PREVIOUS_CMD" \
     --exit-code "$_CRAPSH_PREVIOUS_EXIT" \
     --git-status "$git_st" \

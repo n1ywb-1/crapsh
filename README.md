@@ -122,6 +122,17 @@ printed first. If the response includes shell commands, crapsh opens the
 `fzf` menu (or lists the entries when `fzf` is unavailable) and queues the
 selected command into the next prompt without executing it.
 
+Each Zsh process maintains its own rolling transcript of the last four ask
+turns, capped at 8,000 characters. Generated commands are retained as part of
+those turns. Start a fresh conversation with:
+
+```sh
+ask --reset
+```
+
+The transcript is stored as an owner-only file under `CRAPSH_STATE_DIR`; it is
+not a server-side chat session.
+
 Use `CRAPSH_ASK_MODEL` or `ask_model` in `start_crapsh.ini` to override the
 model for this feature.
 
@@ -278,6 +289,12 @@ with a short timeout. The Adam1 prompt is split into two lines: user,
 host, directory, and the right-justified gauge occupy the first line; the
 editable `%` prompt is on the second line. An existing `RPROMPT` remains
 unchanged.
+
+This is the llama.cpp server's current KV-cache occupancy, not the number of
+tokens in an `ask` conversation. It can rise while a request is generated,
+drop when llama.cpp reuses or clears a slot, and briefly show zero or stale
+cached values between prompt refreshes. The per-shell ask transcript is
+bounded independently and explicitly resent with each question.
 
 ## Future proxy routing metadata
 

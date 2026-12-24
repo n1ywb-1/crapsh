@@ -24,6 +24,8 @@ from contextlib import redirect_stdout
 STATE_DIR = pathlib.Path(os.environ.get("CRAPSH_STATE_DIR", "/tmp/crapsh"))
 LAST_LOG = STATE_DIR / "last.log"
 LAST_DIGEST = STATE_DIR / "last.digest"
+ASK_HISTORY_LIMIT = 4
+ASK_HISTORY_MAX_CHARS = 8000
 
 
 @dataclasses.dataclass(frozen=True)
@@ -737,6 +739,87 @@ def clean_ask_actions(parsed: object) -> list[dict[str, str]]:
     return unique
 
 
+def load_ask_history(path: pathlib.Path | None) -> list[dict[str, str]]:
+    """Read one validated, bounded per-shell ask transcript."""
+    if path is None or not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8", errors="strict"))
+    if not isinstance(raw, list):
+        raise ValueError("Ask history is not a JSON list")
+    history: list[dict[str, str]] = []
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("question"), str)
+            or not isinstance(item.get("answer"), str)
+            or not isinstance(item.get("commands"), str)
+        ):
+            raise ValueError("Ask history contains an invalid turn")
+        history.append(
+            {
+                "question": item["question"],
+                "answer": item["answer"],
+                "commands": item["commands"],
+            }
+        )
+    return history[-ASK_HISTORY_LIMIT:]
+
+
+def format_ask_history(history: list[dict[str, str]]) -> str:
+    """Format recent ask turns within the model context cap."""
+    turns = [
+        (
+            f"Q: {turn['question']}\n"
+            f"A: {turn['answer']}"
+            + (
+                f"\nCommands: {turn['commands']}"
+                if turn["commands"]
+                else ""
+            )
+        )
+        for turn in history
+    ]
+    text = "\n\n".join(turns)
+    if len(text) <= ASK_HISTORY_MAX_CHARS:
+        return text
+    marker = "[... earlier ask turns omitted ...]\n"
+    return marker + text[-(ASK_HISTORY_MAX_CHARS - len(marker)) :]
+
+
+def save_ask_turn(
+    path: pathlib.Path | None,
+    question: str,
+    answer: str,
+    actions: list[dict[str, str]],
+) -> None:
+    """Atomically append one bounded ask turn with private permissions."""
+    if path is None:
+        return
+    history = load_ask_history(path)
+    history.append(
+        {
+            "question": question,
+            "answer": answer,
+            "commands": "\n".join(
+                action["cmd"]
+                for action in actions
+            ),
+        }
+    )
+    history = history[-ASK_HISTORY_LIMIT:]
+    ensure_state_dir()
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.parent.chmod(0o700)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(history, ensure_ascii=True),
+        encoding="utf-8",
+    )
+    temporary.chmod(0o600)
+    temporary.replace(path)
+    path.chmod(0o600)
+
+
 def translate_plan_line(
     node: Node,
     natural_line: str,
@@ -782,6 +865,12 @@ def translate_plan_line(
 
 def cmd_ask(node: Node, args: argparse.Namespace) -> int:
     """Answer one shell-context question and return optional menu actions."""
+    conversation_file = getattr(args, "conversation_file", None)
+    if getattr(args, "reset", False):
+        if conversation_file is not None:
+            conversation_file.unlink(missing_ok=True)
+        print(json.dumps({"reset": True}))
+        return 0
     digest = ""
     if LAST_DIGEST.exists():
         digest = LAST_DIGEST.read_text(
@@ -807,8 +896,25 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
     )
     history = str(getattr(args, "history", "")).strip() or "(none)"
     output_tail = str(getattr(args, "output_tail", "")).strip() or "(none)"
+    try:
+        conversation = format_ask_history(
+            load_ask_history(conversation_file)
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "answer": "",
+                    "actions": [],
+                    "reason": f"Ask history unavailable: {exc}",
+                }
+            )
+        )
+        return 1
     prompt = (
         f"question: {args.question}\n"
+        f"recent_conversation:\n{conversation or '(none)'}\n"
         f"cwd: {args.cwd}\n"
         f"last_cmd: {args.last_cmd}\n"
         f"exit_code: {args.exit_code}\n"
@@ -826,6 +932,7 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
             task="shell_question",
             routing_context={
                 "question": args.question,
+                "recent_conversation": conversation,
                 "cwd": args.cwd,
                 "last_exit_code": args.exit_code,
                 "history": history,
@@ -851,6 +958,25 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
 
     if not answer:
         answer = "No answer was returned."
+    try:
+        save_ask_turn(
+            conversation_file,
+            str(args.question),
+            answer,
+            actions,
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            json.dumps(
+                {
+                    "node": node_name,
+                    "answer": answer,
+                    "actions": actions,
+                    "reason": f"Ask history could not be saved: {exc}",
+                }
+            )
+        )
+        return 1
     print(
         json.dumps(
             {
@@ -1062,7 +1188,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--output-tail", default="")
     p_ask = sub.add_parser("ask")
     p_ask.add_argument("--cwd", default=".")
-    p_ask.add_argument("--question", required=True)
+    p_ask.add_argument("--question", default="")
+    p_ask.add_argument("--conversation-file", type=pathlib.Path)
+    p_ask.add_argument("--reset", action="store_true")
     p_ask.add_argument("--last-cmd", default="")
     p_ask.add_argument("--exit-code", type=int, default=0)
     p_ask.add_argument("--git-status", default="")
@@ -1096,6 +1224,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.subcmd == "summarize":
         return cmd_summarize(node, args)
     if args.subcmd == "ask":
+        if not args.reset and not args.question.strip():
+            p = build_parser()
+            p.error("ask requires --question unless --reset is used")
         return cmd_ask(node, args)
     if args.subcmd == "planedit":
         return cmd_plan_editor(node, args)
