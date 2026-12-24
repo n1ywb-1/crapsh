@@ -125,6 +125,12 @@ def start_mock_server() -> tuple[http.server.ThreadingHTTPServer, str]:
 
 
 class TestCrapshUnit(unittest.TestCase):
+    def test_summarize_payload_is_bounded(self) -> None:
+        long_text = "x" * 200000
+        bounded = crapsh.bound_summary_prompt(long_text)
+        self.assertLessEqual(len(bounded), 24000)
+        self.assertIn("[... earlier content omitted ...]", bounded)
+
     def test_load_config_is_single_local_endpoint(self) -> None:
         with mock.patch.dict(
             os.environ,

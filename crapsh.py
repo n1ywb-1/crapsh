@@ -409,6 +409,19 @@ def chunk_lines(lines: list[str], chunk_size: int = 80) -> list[str]:
     ]
 
 
+def bound_summary_prompt(text: str, max_chars: int = 24000) -> str:
+    """Limit one summarization prompt while preserving the newest tail."""
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+    if len(text) <= max_chars:
+        return text
+    marker = "[... earlier content omitted ...]\n"
+    available = max_chars - len(marker)
+    if available <= 0:
+        return marker[:max_chars]
+    return marker + text[-available:]
+
+
 def cmd_fix(node: Node, args: argparse.Namespace) -> int:
     stderr_text = ""
     if args.stderr_file and pathlib.Path(args.stderr_file).exists():
@@ -537,7 +550,9 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
         "log. State pass/fail, top errors with file:line if present, "
         "and nothing else."
     )
-    prompt = "\n".join(lines[-500:])
+    prompt = bound_summary_prompt(
+        "\n".join(lines[-5000:])
+    )
     try:
         digest, node_name = generate_local(
             node,
