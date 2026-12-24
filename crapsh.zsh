@@ -1051,6 +1051,7 @@ _crapsh_context_precmd() {
   fi
   local header="${base_prompt%%' %# '*}"
   local input_suffix="${base_prompt#*' %# '}"
+  header="${header//$'\n'/ }"
   local expanded="${(%)header}"
   local plain="${expanded//$'\033'\[[0-9;]##m/}"
   plain="${plain//$'\n'/ }"

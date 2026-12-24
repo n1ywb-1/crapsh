@@ -3472,7 +3472,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("PADDING=19", proc.stdout)
         self.assertIn("RPROMPT=existing", proc.stdout)
 
-    def test_zsh_context_gauge_preserves_banner_newlines(self) -> None:
+    def test_zsh_context_gauge_uses_two_line_layout(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         with tempfile.TemporaryDirectory() as tmp:
             cache = pathlib.Path(tmp) / "context.cache"
@@ -3497,11 +3497,11 @@ class TestCrapshUnit(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn(
-            "%F\\{cyan\\}/tmp%f$'\\n'"
-            "%K\\{green\\}banner%k",
-            proc.stdout,
-        )
+        self.assertIn("jeff@host", proc.stdout)
+        self.assertIn("banner", proc.stdout)
+        self.assertIn("ctx=256/32768", proc.stdout)
+        self.assertEqual(proc.stdout.count("$'\\n'"), 1)
+        self.assertIn("$'\\n'%\\#\\ ", proc.stdout)
 
     def test_zsh_context_gauge_preserves_adam1_banner(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
