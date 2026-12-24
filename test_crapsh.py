@@ -702,6 +702,23 @@ class TestCrapshUnit(unittest.TestCase):
             )
         )
 
+    def test_qa_accepts_unknown_text_file_extensions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = pathlib.Path(tmp)
+            source = cwd / "model.weirdtype"
+            source.write_text(
+                "Alpha data\nBeta data\n",
+                encoding="utf-8",
+            )
+            context, findings = crapsh.build_qa_file_context(
+                [source.name],
+                str(cwd),
+            )
+        self.assertIn(str(source.resolve()), context)
+        self.assertIn("Alpha data", context)
+        self.assertIn("Beta data", context)
+        self.assertEqual(findings, [])
+
     def test_qa_context_includes_piped_text_and_structured_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             source = pathlib.Path(tmp) / "module.py"

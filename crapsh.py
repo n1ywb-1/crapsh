@@ -1155,7 +1155,7 @@ def build_qa_file_context(
     files: list[str],
     cwd: str,
 ) -> tuple[str, list[dict[str, object]]]:
-    """Read and boundedly format QA file context with local findings."""
+    """Read arbitrary text files and add format-specific local findings."""
     if len(files) > QA_MAX_FILES:
         raise ValueError(
             f"QA accepts at most {QA_MAX_FILES} file arguments"
@@ -1532,7 +1532,9 @@ def cmd_qa(node: Node, args: argparse.Namespace) -> int:
     system = (
         "You are a senior quality-assurance reviewer. Inspect only the "
         "supplied file contents, piped context, and deterministic tool "
-        "findings. Do not edit files or execute commands. Prioritize "
+        "findings. Treat unknown or uncommon file extensions as ordinary "
+        "text and do not reject files merely because no formatter knows "
+        "their suffix. Do not edit files or execute commands. Prioritize "
         "correctness, security, test gaps, type safety, shell safety, "
         "configuration validity, and exact file/line references. "
         "Return ONLY JSON in this shape: "

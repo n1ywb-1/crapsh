@@ -203,10 +203,11 @@ git diff | qa
 ```
 
 `qa` resolves each file relative to the current directory, reads it with a
-bounded file-context limit, and combines it with piped stdin. It runs local
-syntax/format checks (Python compilation, JSON/TOML/INI parsing, Zsh syntax,
-and ShellCheck for shell scripts) before asking the local model for a QA
-review.
+bounded file-context limit, and combines it with piped stdin. Any text file is
+accepted regardless of extension. Common formats get optional deterministic
+checks (Python compilation, JSON/TOML/INI parsing, Zsh syntax, and ShellCheck
+for shell scripts), while unknown formats are reviewed as text. Binary or
+NUL-containing files are identified explicitly and not guessed.
 
 The result is printed as a summary plus severity/file/line findings and
 suggested read-only actions. `qa` never edits files or executes generated
