@@ -304,6 +304,12 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("_crapsh_tui_widget", proc.stdout)
         self.assertIn("_crapsh_complete_widget", proc.stdout)
 
+    def test_zsh_background_subprocesses_are_disowned(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn(") &!", source_text)
+        self.assertIn("\\033[0 q", source_text)
+
     def test_zsh_idle_plan_and_sf_modes_are_opt_in(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         source_text = zsh_file.read_text(encoding="utf-8")

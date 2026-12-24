@@ -241,7 +241,7 @@ _crapsh_spinner_start() {
         phase=$((phase + 1))
         sleep 0.12
       done
-    ) &
+    ) &!
     _CRAPSH_SPINNER_PID=$!
   fi
 }
@@ -323,7 +323,7 @@ _crapsh_context_refresh() {
     local tmp="${_CRAPSH_CONTEXT_CACHE}.$$"
     printf "%s\n" "$gauge" > "$tmp"
     mv -f -- "$tmp" "$_CRAPSH_CONTEXT_CACHE"
-  ) &
+  ) &!
 }
 
 _crapsh_context_precmd() {
