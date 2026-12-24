@@ -8,7 +8,8 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 ## Active features
 
 - failed-command diagnosis
-- `model` TUI for verified ik_llama profile selection and explicit restart
+- `model` TUI for verified ik_llama profile selection and explicit systemd
+  activation
 - partial command completion
 - placeholder-aware completion for `{{field}}` and quoted `<field>`
 - `ask` shell-context questions with command-choice menus
