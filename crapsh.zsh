@@ -185,6 +185,81 @@ zle-line-finish() {
   (( ${+terminfo[rmkx]} )) && printf '%s' "${terminfo[rmkx]}"
 }
 
+_crapsh_normalize_pipe_aliases() {
+  local text="${1:-}"
+  local output=""
+  local quote=""
+  local escaped=0
+  local index
+  for (( index = 1; index <= ${#text}; index++ )); do
+    local char="${text[index]}"
+    local next="${text[index+1]}"
+
+    if (( escaped )); then
+      output+="${char}"
+      escaped=0
+      continue
+    fi
+    if [[ "$char" == "\\" && "$quote" != "'" ]]; then
+      output+="\\"
+      escaped=1
+      continue
+    fi
+    if [[ "$quote" == "'" ]]; then
+      output+="${char}"
+      [[ "$char" == "'" ]] && quote=""
+      continue
+    fi
+    if [[ "$quote" == '"' ]]; then
+      output+="${char}"
+      [[ "$char" == '"' ]] && quote=""
+      continue
+    fi
+    if [[ "$char" == "'" || "$char" == '"' ]]; then
+      quote="$char"
+      output+="${char}"
+      continue
+    fi
+    if [[ "$char" == "|" ]]; then
+      if [[ "$next" == "a" && "${text[index+2]}" == "s" && "${text[index+3]}" == "k" ]]; then
+        local following="${text[index+4]}"
+        if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
+          output+="| ask"
+          (( index += 3 ))
+          continue
+        fi
+      elif [[ "$next" == "p" && "${text[index+2]}" == "l" && "${text[index+3]}" == "a" && "${text[index+4]}" == "n" ]]; then
+        local following="${text[index+5]}"
+        if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
+          output+="| plan"
+          (( index += 4 ))
+          continue
+        fi
+      elif [[ "$next" == "q" && "${text[index+2]}" == "a" ]]; then
+        local following="${text[index+3]}"
+        if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
+          output+="| qa"
+          (( index += 2 ))
+          continue
+        fi
+      fi
+    fi
+    output+="${char}"
+  done
+  printf "%s" "$output"
+}
+
+_crapsh_accept_line() {
+  emulate -L zsh
+  local normalized
+  normalized="$(_crapsh_normalize_pipe_aliases "$BUFFER")"
+  if [[ "$normalized" != "$BUFFER" ]]; then
+    BUFFER="$normalized"
+    CURSOR=${#BUFFER}
+  fi
+  zle .accept-line
+}
+
 _crapsh_precmd() {
   local exit_code=$?
   _CRAPSH_LAST_EXIT=$exit_code
@@ -731,6 +806,10 @@ add-zsh-hook preexec _crapsh_preexec
 
 zle -N zle-line-init
 zle -N zle-line-finish
+zle -N _crapsh_accept_line
+bindkey -M main "^M" _crapsh_accept_line
+bindkey -M emacs "^M" _crapsh_accept_line
+bindkey -M viins "^M" _crapsh_accept_line
 zle -N _crapsh_tui_widget
 zle -N _crapsh_complete_widget
 zle -N _crapsh_interrupt_widget

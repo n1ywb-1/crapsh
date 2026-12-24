@@ -1098,6 +1098,34 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("terminfo[rmkx]", source_text)
         self.assertIn("zle -N zle-line-finish", source_text)
 
+    def test_accept_line_normalizes_no_space_pipe_aliases(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn("_crapsh_normalize_pipe_aliases", source_text)
+        self.assertIn("accept-line", source_text)
+        self.assertIn("| ask", source_text)
+        self.assertIn("| plan", source_text)
+        self.assertIn("| qa", source_text)
+
+    def test_normalize_pipe_aliases_preserves_quoted_text(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        code = (
+            f'source "{zsh_file}"\n'
+            'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
+            "'cat a |ask \\\"QA check\\\"')\"\n"
+            'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
+            "'echo \"a|ask b\"')\"\n"
+        )
+        proc = subprocess.run(
+            ["zsh", "-f", "-c", code],
+            capture_output=True,
+            text=True,
+        )
+        lines = proc.stdout.splitlines()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('cat a | ask \\"QA check\\"', lines)
+        self.assertIn('echo "a|ask b"', lines)
+
     def test_plan_script_context_is_bounded_and_excludes_current_line(
         self,
     ) -> None:

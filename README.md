@@ -162,6 +162,14 @@ cat somefile | ask "what is in this file?"
 rg "TODO" src/ | ask "summarize these matches"
 ```
 
+The space after `|` is optional:
+
+```sh
+cat somefile |ask "what is in this file?"
+rg "TODO" src/ |plan "triage these matches"
+git diff |qa
+```
+
 Piped text is bounded, added to the current request, and retained with the
 owner-only per-Zsh ask transcript. The piped text is not executed.
 
@@ -201,6 +209,8 @@ cat README.md | qa
 git diff --stat | qa
 git diff | qa
 ```
+
+The space after `|` is optional for `qa`, `ask`, and `plan`.
 
 `qa` resolves each file relative to the current directory, reads it with a
 bounded file-context limit, and combines it with piped stdin. Any text file is
