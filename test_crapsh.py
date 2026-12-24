@@ -676,6 +676,150 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("alpha", user)
         self.assertIn("beta", user)
 
+    def test_qa_file_context_is_bounded_and_resolves_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = pathlib.Path(tmp)
+            source = cwd / "broken.py"
+            source.write_text(
+                "x = (\n",
+                encoding="utf-8",
+            )
+            context, findings = crapsh.build_qa_file_context(
+                [source.name],
+                str(cwd),
+            )
+        self.assertIn(str(source.resolve()), context)
+        self.assertIn("x = (", context)
+        messages = [
+            str(finding["message"])
+            for finding in findings
+        ]
+        self.assertTrue(
+            any(
+                "SyntaxError" in message
+                or "syntax" in message.lower()
+                for message in messages
+            )
+        )
+
+    def test_qa_context_includes_piped_text_and_structured_findings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / "module.py"
+            source.write_text(
+                "def broken(:\n",
+                encoding="utf-8",
+            )
+            stdin_file = pathlib.Path(tmp) / "qa.stdin.txt"
+            stdin_file.write_text(
+                "Review the piped requirement.",
+                encoding="utf-8",
+            )
+            args = argparse.Namespace(
+                cwd=tmp,
+                files=[str(source)],
+                stdin_file=stdin_file,
+            )
+            node = crapsh.Node(
+                "lemur",
+                "http://127.0.0.1:8080",
+                "qwen4-swift-iq4-xs",
+                300.0,
+                "openai",
+            )
+            qa_json = json.dumps(
+                {
+                    "summary": "QA found a syntax defect.",
+                    "findings": [
+                        {
+                            "severity": "high",
+                            "file": str(source),
+                            "line": 1,
+                            "message": "Invalid Python function syntax.",
+                            "fix": "Define the function with a valid parameter list.",
+                        }
+                    ],
+                    "actions": [],
+                }
+            )
+            with mock.patch(
+                "crapsh.generate_local",
+                return_value=(qa_json, "lemur"),
+            ) as generate:
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_qa(node, args)
+        self.assertEqual(rc, 0, buf.getvalue())
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["node"], "lemur")
+        self.assertEqual(data["summary"], "QA found a syntax defect.")
+        prompt = generate.call_args.args[1]
+        self.assertIn("Review the piped requirement.", prompt)
+        self.assertIn(str(source), prompt)
+        self.assertIn("def broken(", prompt)
+
+    def test_qa_missing_file_returns_explicit_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = argparse.Namespace(
+                cwd=tmp,
+                files=["missing.py"],
+                stdin_file=None,
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = crapsh.cmd_qa(
+                    crapsh.Node(
+                        "lemur",
+                        "http://127.0.0.1:8080",
+                        "x",
+                        1,
+                    ),
+                    args,
+                )
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        self.assertIn("File not found", data["reason"])
+
+    def test_qa_filters_destructive_actions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stdin_file = pathlib.Path(tmp) / "qa.txt"
+            stdin_file.write_text("Review this.", encoding="utf-8")
+            args = argparse.Namespace(
+                cwd=tmp,
+                files=[],
+                named_files=[],
+                stdin_file=stdin_file,
+            )
+            qa_json = json.dumps(
+                {
+                    "summary": "Review complete.",
+                    "findings": [],
+                    "actions": [
+                        {"label": "Remove", "cmd": "rm -rf /tmp/test"},
+                        {"label": "Inspect", "cmd": "git status"},
+                    ],
+                }
+            )
+            node = crapsh.Node(
+                "lemur",
+                "http://127.0.0.1:8080",
+                "qwen4-swift-iq4-xs",
+                300.0,
+                "openai",
+            )
+            with mock.patch(
+                "crapsh.generate_local",
+                return_value=(qa_json, "lemur"),
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_qa(node, args)
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(
+            data["actions"],
+            [{"label": "Inspect", "cmd": "git status"}],
+        )
+
     def test_ask_reuses_bounded_per_shell_conversation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             history_file = pathlib.Path(tmp) / "ask.history.json"
@@ -1415,6 +1559,52 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Piped context received", proc.stdout)
         self.assertEqual(piped, "alpha\nbeta\n")
+
+    def test_zsh_qa_alias_forwards_files_and_piped_context(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            marker = pathlib.Path(tmp) / "qa-args.txt"
+            fake_client.write_text(
+                (
+                    'import json\n'
+                    'import pathlib\n'
+                    'import sys\n'
+                    'marker = pathlib.Path('
+                    f'"{marker}")\n'
+                    'marker.write_text(" ".join(sys.argv[1:]))\n'
+                    'print(json.dumps({"node": "test", '
+                    '"summary": "QA complete", "findings": '
+                    '[{"severity": "high", "file": "a.py", '
+                    '"line": 1, "message": "broken", "fix": "fix it"}], '
+                    '"actions": []}))\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'printf "piped requirement\\n" | qa a.py b.zsh\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            arguments = marker.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("QA complete", proc.stdout)
+        self.assertIn("[high]", proc.stdout)
+        self.assertIn("--stdin-file", arguments)
+        self.assertIn("--file a.py", arguments)
+        self.assertIn("--file b.zsh", arguments)
+
+    def test_interactive_qa_is_denylisted(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn("plan ask model qa", source_text)
+        self.assertIn("_CRAPSH_PREVIOUS_OUTPUT_FILE", source_text)
 
     def test_zsh_model_alias_queues_explicit_restart(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

@@ -19,6 +19,7 @@ import sys
 import typing
 import urllib.error
 import urllib.request
+import tomllib
 from contextlib import redirect_stdout
 
 
@@ -28,6 +29,10 @@ LAST_DIGEST = STATE_DIR / "last.digest"
 ASK_HISTORY_LIMIT = 4
 ASK_HISTORY_MAX_CHARS = 8000
 ASK_PIPED_CONTEXT_MAX_CHARS = 24000
+QA_FILE_MAX_BYTES = 200000
+QA_FILE_CONTEXT_MAX_CHARS = 30000
+QA_PIPED_CONTEXT_MAX_CHARS = 24000
+QA_MAX_FILES = 20
 
 
 @dataclasses.dataclass(frozen=True)
@@ -986,6 +991,266 @@ def read_piped_context(args: argparse.Namespace) -> str:
     return bound_ask_piped_context(text)
 
 
+def bound_qa_text(text: str) -> str:
+    """Bound QA file text while preserving head and tail evidence."""
+    if len(text) <= QA_FILE_CONTEXT_MAX_CHARS:
+        return text
+    marker = "\n[... file content omitted ...]\n"
+    available = QA_FILE_CONTEXT_MAX_CHARS - len(marker)
+    head_size = available // 2
+    tail_size = available - head_size
+    return text[:head_size] + marker + text[-tail_size:]
+
+
+def qa_finding(
+    severity: str,
+    file: str,
+    line: int,
+    message: str,
+    fix: str = "",
+) -> dict[str, object]:
+    """Create one normalized deterministic QA finding."""
+    return {
+        "severity": severity,
+        "file": file,
+        "line": max(line, 0),
+        "message": message,
+        "fix": fix,
+    }
+
+
+def run_builtin_qa(
+    path: pathlib.Path,
+    text: str,
+) -> list[dict[str, object]]:
+    """Run bounded local syntax and format checks for one text file."""
+    findings: list[dict[str, object]] = []
+    suffix = path.suffix.lower()
+
+    if suffix == ".py":
+        try:
+            compile(text, str(path), "exec")
+        except SyntaxError as error:
+            findings.append(
+                qa_finding(
+                    "high",
+                    str(path),
+                    error.lineno or 0,
+                    f"Python SyntaxError: {error.msg}",
+                    "Correct the Python syntax before QA is complete.",
+                )
+            )
+    elif suffix == ".json":
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as error:
+            findings.append(
+                qa_finding(
+                    "high",
+                    str(path),
+                    error.lineno,
+                    f"JSON decode error: {error.msg}",
+                    "Correct the JSON syntax.",
+                )
+            )
+    elif suffix == ".toml":
+        try:
+            tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            findings.append(
+                qa_finding(
+                    "high",
+                    str(path),
+                    0,
+                    f"TOML decode error: {error}",
+                    "Correct the TOML syntax.",
+                )
+            )
+    elif suffix in {".ini", ".cfg"}:
+        parser = configparser.ConfigParser(interpolation=None)
+        try:
+            parser.read_string(text, source=str(path))
+        except configparser.Error as error:
+            findings.append(
+                qa_finding(
+                    "high",
+                    str(path),
+                    0,
+                    f"INI parse error: {error}",
+                    "Correct the INI syntax.",
+                )
+            )
+
+    if suffix in {".sh", ".bash"}:
+        shellcheck = shutil.which("shellcheck")
+        if shellcheck:
+            result = subprocess.run(
+                [
+                    shellcheck,
+                    "-S",
+                    "style",
+                    "-f",
+                    "gcc",
+                    "-s",
+                    "bash",
+                    "--",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            for raw_line in result.stdout.splitlines():
+                parts = raw_line.split(":", 4)
+                if len(parts) < 5:
+                    continue
+                try:
+                    line = int(parts[1])
+                except ValueError:
+                    line = 0
+                severity_text = parts[3].strip().lower()
+                severity = (
+                    "high"
+                    if severity_text == "error"
+                    else "medium"
+                    if severity_text == "warning"
+                    else "low"
+                )
+                message = parts[4].strip()
+                findings.append(
+                    qa_finding(
+                        severity,
+                        str(path),
+                        line,
+                        f"ShellCheck: {message}",
+                        "Correct the shell script diagnostic.",
+                    )
+                )
+
+    if suffix == ".zsh":
+        zsh = shutil.which("zsh")
+        if zsh:
+            result = subprocess.run(
+                [zsh, "-n", "--", str(path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode != 0:
+                findings.append(
+                    qa_finding(
+                        "high",
+                        str(path),
+                        0,
+                        "Zsh syntax check failed: "
+                        + (result.stderr.strip() or "invalid Zsh syntax"),
+                        "Correct the Zsh syntax.",
+                    )
+                )
+
+    return findings
+
+
+def build_qa_file_context(
+    files: list[str],
+    cwd: str,
+) -> tuple[str, list[dict[str, object]]]:
+    """Read and boundedly format QA file context with local findings."""
+    if len(files) > QA_MAX_FILES:
+        raise ValueError(
+            f"QA accepts at most {QA_MAX_FILES} file arguments"
+        )
+
+    root = pathlib.Path(cwd).resolve()
+    sections: list[str] = []
+    findings: list[dict[str, object]] = []
+    for file_arg in files:
+        candidate = pathlib.Path(file_arg).expanduser()
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        try:
+            path = candidate.resolve(strict=True)
+        except FileNotFoundError as error:
+            raise ValueError(f"File not found: {candidate}") from error
+        except OSError as error:
+            raise ValueError(
+                f"File could not be resolved: {candidate}: {error}"
+            ) from error
+        if not path.is_file():
+            raise ValueError(f"QA input is not a regular file: {path}")
+
+        raw = path.read_bytes()
+        if b"\0" in raw:
+            findings.append(
+                qa_finding(
+                    "medium",
+                    str(path),
+                    0,
+                    "Binary or NUL-containing file cannot be reviewed as text.",
+                    "Pass a text representation or omit this file.",
+                )
+            )
+            sections.append(
+                f"[file: {path}]\n"
+                "[binary or NUL-containing file omitted]"
+            )
+            continue
+
+        text = raw.decode("utf-8", errors="replace")
+        if len(raw) > QA_FILE_MAX_BYTES:
+            findings.append(
+                qa_finding(
+                    "low",
+                    str(path),
+                    0,
+                    f"File exceeds {QA_FILE_MAX_BYTES} bytes; "
+                    "QA context was bounded.",
+                    "Pass a smaller file or split the review.",
+                )
+            )
+        text = bound_qa_text(text)
+        sections.append(f"[file: {path}]\n{text}")
+        findings.extend(run_builtin_qa(path, text))
+
+    context = "\n\n".join(sections)
+    if len(context) > QA_FILE_CONTEXT_MAX_CHARS:
+        context = bound_qa_text(context)
+    return context, findings
+
+
+def clean_qa_findings(findings: object) -> list[dict[str, object]]:
+    """Normalize model-generated QA findings."""
+    if not isinstance(findings, list):
+        return []
+    allowed = {"critical", "high", "medium", "low", "info"}
+    cleaned: list[dict[str, object]] = []
+    seen: set[tuple[str, str, int, str]] = set()
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        severity = str(finding.get("severity", "medium")).strip().lower()
+        if severity not in allowed:
+            severity = "medium"
+        file_name = str(finding.get("file", "(piped context)").strip())
+        line_raw = finding.get("line", 0)
+        try:
+            line = max(int(line_raw), 0)
+        except (TypeError, ValueError):
+            line = 0
+        message = str(finding.get("message", "")).strip()
+        fix = str(finding.get("fix", "")).strip()
+        if not message:
+            continue
+        key = (severity, file_name, line, message)
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(
+            qa_finding(severity, file_name, line, message, fix)
+        )
+    return cleaned[:100]
+
+
 def save_ask_turn(
     path: pathlib.Path | None,
     question: str,
@@ -1201,6 +1466,140 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
             {
                 "node": node_name,
                 "answer": answer,
+                "actions": actions,
+            }
+        )
+    )
+    return 0
+
+
+def cmd_qa(node: Node, args: argparse.Namespace) -> int:
+    """Run read-only QA review across files and piped context."""
+    files = list(getattr(args, "files", []))
+    named_files = list(getattr(args, "named_files", []))
+    files.extend(named_files)
+    try:
+        piped_context = read_piped_context(args)
+    except ValueError as error:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "summary": "",
+                    "findings": [],
+                    "actions": [],
+                    "reason": str(error),
+                }
+            )
+        )
+        return 1
+
+    if not files and not piped_context:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "summary": "",
+                    "findings": [],
+                    "actions": [],
+                    "reason": (
+                        "QA requires at least one file argument or piped context"
+                    ),
+                }
+            )
+        )
+        return 1
+
+    try:
+        file_context, builtin_findings = build_qa_file_context(
+            files,
+            str(getattr(args, "cwd", ".")),
+        )
+    except ValueError as error:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "summary": "",
+                    "findings": [],
+                    "actions": [],
+                    "reason": str(error),
+                }
+            )
+        )
+        return 1
+
+    system = (
+        "You are a senior quality-assurance reviewer. Inspect only the "
+        "supplied file contents, piped context, and deterministic tool "
+        "findings. Do not edit files or execute commands. Prioritize "
+        "correctness, security, test gaps, type safety, shell safety, "
+        "configuration validity, and exact file/line references. "
+        "Return ONLY JSON in this shape: "
+        '{"summary": "short QA summary", "findings": '
+        '[{"severity": "high|medium|low", "file": "path", "line": 1, '
+        '"message": "specific defect", "fix": "safe corrective guidance"}], '
+        '"actions": [{"label": "short label", "cmd": "read-only command"}]}. '
+        "Actions are optional and must be read-only inspection commands. "
+        "Never recommend deleting files or exposing secrets."
+    )
+    prompt = (
+        "Quality-assurance scope\n"
+        f"cwd: {getattr(args, 'cwd', '.')}\n"
+        f"piped_context:\n{piped_context or '(none)'}\n"
+        f"file_context:\n{file_context or '(none)'}\n"
+        "deterministic_findings:\n"
+        f"{json.dumps(builtin_findings, ensure_ascii=True)}"
+    )
+    try:
+        raw, node_name = generate_local(
+            node,
+            prompt,
+            system,
+            json_mode=True,
+            task="quality_assurance",
+            routing_context={
+                "cwd": getattr(args, "cwd", "."),
+                "files": files,
+                "piped_context": piped_context,
+                "deterministic_findings": builtin_findings,
+            },
+        )
+        parsed = parse_json_object(raw)
+        summary = str(parsed.get("summary", "")).strip()
+        model_findings = clean_qa_findings(parsed.get("findings"))
+    except Exception as error:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "summary": "",
+                    "findings": builtin_findings,
+                    "actions": [],
+                    "reason": str(error),
+                }
+            )
+        )
+        return 1
+
+    findings = clean_qa_findings([*builtin_findings, *model_findings])
+    actions = [
+        action
+        for action in clean_plan_actions(parsed.get("actions", []))
+        if not is_destructive(action["cmd"])
+    ]
+    if not summary:
+        summary = (
+            "No high-confidence QA findings were reported."
+            if not findings
+            else "QA review found issues requiring attention."
+        )
+    print(
+        json.dumps(
+            {
+                "node": node_name,
+                "summary": summary,
+                "findings": findings,
                 "actions": actions,
             }
         )
@@ -1515,6 +1914,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_ask.add_argument("--git-status", default="")
     p_ask.add_argument("--history", default="")
     p_ask.add_argument("--output-tail", default="")
+    p_qa = sub.add_parser("qa")
+    p_qa.add_argument("--cwd", default=".")
+    p_qa.add_argument("--stdin-file", type=pathlib.Path)
+    p_qa.add_argument(
+        "--file",
+        dest="named_files",
+        action="append",
+        default=[],
+    )
+    p_qa.add_argument("files", nargs="*")
     p_plan_edit = sub.add_parser("planedit")
     p_plan_edit.add_argument("--cwd", default=".")
     p_plan_edit.add_argument("--initial", default="")
@@ -1548,6 +1957,13 @@ def main(argv: list[str] | None = None) -> int:
             p = build_parser()
             p.error("ask requires --question unless --reset is used")
         return cmd_ask(node, args)
+    if args.subcmd == "qa":
+        args.files = [
+            *getattr(args, "named_files", []),
+            *getattr(args, "files", []),
+        ]
+        args.named_files = []
+        return cmd_qa(node, args)
     if args.subcmd == "planedit":
         return cmd_plan_editor(node, args)
     if args.subcmd == "planline":

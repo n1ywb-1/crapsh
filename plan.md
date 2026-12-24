@@ -13,6 +13,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - partial command completion
 - placeholder-aware completion for `{{field}}` and quoted `<field>`
 - `ask` shell-context questions with command-choice menus
+- `qa` file and piped-context quality assurance with local syntax/tool findings
 - piped-context support for `ask` and `plan`
 - `plan` side-by-side natural-language shell-script editor
 - generated plan steps seed normal line translation in the shell pane

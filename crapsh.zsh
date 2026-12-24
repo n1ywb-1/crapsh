@@ -34,7 +34,7 @@ mkdir -p "$CRAPSH_STATE_DIR"
 # Commands we never capture: interactive, privileged, remote, or interpreter-heavy.
 typeset -ga CRAPSH_DENYLIST=(
   vim nano nvim vi emacs pico less more most man
-  plan ask model
+  plan ask model qa
   top htop btop iotop glances watch
   screen tmux crontab
   sudo su doas pkexec visudo passwd chage
@@ -412,6 +412,88 @@ ask() {
   if [[ -n "${REPLY:-}" ]]; then
     print -z -- "$REPLY"
   fi
+  return 0
+}
+
+qa() {
+  local piped_context_file=""
+  local -a stdin_args=()
+  if [[ ! -t 0 ]]; then
+    piped_context_file="${CRAPSH_STATE_DIR}/qa.stdin.$$.txt"
+    cat > "$piped_context_file"
+    if [[ -s "$piped_context_file" ]]; then
+      stdin_args=(--stdin-file "$piped_context_file")
+    else
+      rm -f -- "$piped_context_file"
+      piped_context_file=""
+    fi
+  fi
+  (( $# > 0 )) || [[ -n "$piped_context_file" ]] || {
+    [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+    print -u2 "usage: qa [file ...] | qa [file ...]"
+    return 2
+  }
+
+  local -a file_args=()
+  local file
+  for file in "$@"; do
+    file_args+=(--file "$file")
+  done
+
+  local qa_output="${CRAPSH_STATE_DIR}/qa.$$.out"
+  _crapsh_run_spinner "$qa_output" "crapsh: qa" \
+    python3 "$CRAPSH_PY" qa \
+    --cwd "$PWD" \
+    "${stdin_args[@]}" \
+    "${file_args[@]}"
+  local spinner_rc=$?
+  local qa_json=""
+  if (( spinner_rc == 0 )); then
+    qa_json="$(cat -- "$qa_output" 2>/dev/null)"
+  fi
+  rm -f -- "$qa_output"
+  [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+  [[ -n "$qa_json" ]] || return $spinner_rc
+
+  local invalid
+  invalid="$(printf "%s" "$qa_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("reason",""))' 2>/dev/null)"
+  local parse_rc=$?
+  if (( parse_rc != 0 )); then
+    print -u2 "[crapsh] Invalid qa response"
+    return 1
+  fi
+  if [[ -n "$invalid" ]]; then
+    print -u2 "[crapsh] $invalid"
+    return 1
+  fi
+
+  local summary
+  summary="$(printf "%s" "$qa_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("summary",""))')"
+  [[ -z "$summary" ]] || print -P "%F{cyan}[crapsh qa]%f $summary"
+  printf "%s" "$qa_json" | python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+for finding in data.get("findings", []):
+    severity = str(finding.get("severity", "medium"))
+    file_name = str(finding.get("file", "(piped context)"))
+    line = finding.get("line", 0)
+    location = file_name
+    if isinstance(line, int) and line > 0:
+        location += ":" + str(line)
+    message = str(finding.get("message", "")).strip()
+    if message:
+        print(f"[{severity}] {location} — {message}")
+    fix = str(finding.get("fix", "")).strip()
+    if fix:
+        print("  Fix: " + fix)
+for action in data.get("actions", []):
+    label = str(action.get("label", "Inspect"))
+    command = str(action.get("cmd", "")).strip()
+    if command:
+        print("  Read-only action: " + label + " -> " + command)
+'
   return 0
 }
 

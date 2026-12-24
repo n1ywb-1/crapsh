@@ -191,6 +191,28 @@ not a server-side chat session.
 Use `CRAPSH_ASK_MODEL` or `ask_model` in `start_crapsh.ini` to override the
 model for this feature.
 
+### `qa`
+
+Run read-only quality assurance across named files and optional piped context:
+
+```sh
+qa src/main.py tests/test_main.py
+cat README.md | qa
+git diff --stat | qa
+git diff | qa
+```
+
+`qa` resolves each file relative to the current directory, reads it with a
+bounded file-context limit, and combines it with piped stdin. It runs local
+syntax/format checks (Python compilation, JSON/TOML/INI parsing, Zsh syntax,
+and ShellCheck for shell scripts) before asking the local model for a QA
+review.
+
+The result is printed as a summary plus severity/file/line findings and
+suggested read-only actions. `qa` never edits files or executes generated
+commands. Missing, unreadable, binary, oversized, or directory inputs are
+reported explicitly instead of guessed.
+
 ### `plan`
 
 Open a Neovim natural-language shell-script editor:
