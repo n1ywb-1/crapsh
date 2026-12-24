@@ -34,7 +34,7 @@ mkdir -p "$CRAPSH_STATE_DIR"
 # Commands we never capture: interactive, privileged, remote, or interpreter-heavy.
 typeset -ga CRAPSH_DENYLIST=(
   vim nano nvim vi emacs pico less more most man
-  plan ask model qa
+  plan ask gen model qa
   top htop btop iotop glances watch
   screen tmux crontab
   sudo su doas pkexec visudo passwd chage
@@ -230,6 +230,13 @@ _crapsh_normalize_pipe_aliases() {
         local following="${text[index+4]}"
         if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
           output+="| ask"
+          (( index += 3 ))
+          continue
+        fi
+      elif [[ "$next" == "g" && "${text[index+2]}" == "e" && "${text[index+3]}" == "n" ]]; then
+        local following="${text[index+4]}"
+        if [[ -z "$following" || "$following" =~ '[[:space:]#;|&]' ]]; then
+          output+="| gen"
           (( index += 3 ))
           continue
         fi
@@ -493,6 +500,41 @@ ask() {
     print -z -- "$REPLY"
   fi
   return 0
+}
+
+gen() {
+  (( $# > 0 )) || {
+    print -u2 "usage: gen prompt... | gen prompt..."
+    return 2
+  }
+
+  local prompt="$*"
+  local piped_context_file=""
+  local -a stdin_args=()
+  if [[ ! -t 0 ]]; then
+    piped_context_file="${CRAPSH_STATE_DIR}/gen.stdin.$$.txt"
+    cat > "$piped_context_file"
+    if [[ -s "$piped_context_file" ]]; then
+      stdin_args=(--stdin-file "$piped_context_file")
+    else
+      rm -f -- "$piped_context_file"
+      piped_context_file=""
+    fi
+  fi
+
+  local gen_output="${CRAPSH_STATE_DIR}/gen.$$.out"
+  _crapsh_run_spinner "$gen_output" "crapsh: generating" \
+    python3 "$CRAPSH_PY" gen \
+    --cwd "$PWD" \
+    --prompt "$prompt" \
+    "${stdin_args[@]}"
+  local spinner_rc=$?
+  if (( spinner_rc == 0 )) && [[ -s "$gen_output" ]]; then
+    cat -- "$gen_output"
+  fi
+  rm -f -- "$gen_output"
+  [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+  return $spinner_rc
 }
 
 qa() {

@@ -49,6 +49,8 @@ completion_model =
 plan_model =
 summarize_model =
 fix_model =
+ask_model =
+gen_model =
 plan_after_command = false
 sf_after_command = false
 idle_plan = false
@@ -63,6 +65,7 @@ one feature:
 - `summarize_model`: log digestion
 - `fix_model`: failed-command diagnosis
 - `ask_model`: shell-context questions
+- `gen_model`: one-shot code generation
 
 Environment variables override the INI:
 
@@ -76,6 +79,7 @@ export CRAPSH_PLAN_MODEL=qwen-plan
 export CRAPSH_SUMMARIZE_MODEL=qwen-summary
 export CRAPSH_FIX_MODEL=qwen-fix
 export CRAPSH_ASK_MODEL=qwen-ask
+export CRAPSH_GEN_MODEL=qwen-gen
 ```
 
 ## Launcher
@@ -199,6 +203,28 @@ not a server-side chat session.
 Use `CRAPSH_ASK_MODEL` or `ask_model` in `start_crapsh.ini` to override the
 model for this feature.
 
+### `gen`
+
+Generate source code or a concise clarification question from a one-shot prompt:
+
+```sh
+gen "write a Python function that adds two integers"
+cat existing.py | gen "implement the missing add function"
+```
+
+Piped text is bounded and passed as additional context. `gen` prints only
+generated code or clarification text; it does not present a command menu,
+queue shell commands, or ask the user to run the generated code.
+
+The space after `|` is optional:
+
+```sh
+cat existing.py |gen "implement the missing add function"
+```
+
+Use `CRAPSH_GEN_MODEL` or `gen_model` in `start_crapsh.ini` to override the
+model for this feature.
+
 ### `qa`
 
 Run read-only quality assurance across named files and optional piped context:
@@ -210,7 +236,7 @@ git diff --stat | qa
 git diff | qa
 ```
 
-The space after `|` is optional for `qa`, `ask`, and `plan`.
+The space after `|` is optional for `qa`, `ask`, `gen`, and `plan`.
 
 `qa` resolves each file relative to the current directory, reads it with a
 bounded file-context limit, and combines it with piped stdin. Any text file is
@@ -295,7 +321,7 @@ Mouse reporting is click-only: Neovim keeps normal click support, but all-motion
 and drag tracking are disabled. Pressed-state and drag events are not written
 into the natural-language buffer.
 
-The interactive `plan`, `ask`, and `model` commands bypass crapsh output
+The interactive `plan`, `ask`, `gen`, and `model` commands bypass crapsh output
 capture entirely. This keeps Neovim/fzf attached to the real terminal and
 prevents automatic post-command inference from treating the TUI invocation as
 an ordinary shell command.

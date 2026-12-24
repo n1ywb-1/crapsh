@@ -139,6 +139,8 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
                         ],
                     }
                 )
+            elif "code generation" in str(system).lower():
+                content = "def add(a, b):\n    return a + b\n"
             elif "summarize" in str(system).lower():
                 content = "PASS: 0 errors"
             else:
@@ -220,6 +222,7 @@ class TestCrapshUnit(unittest.TestCase):
                 "CRAPSH_COMPLETION_MODEL": "qwen-coder",
                 "CRAPSH_PLAN_MODEL": "qwen-plan",
                 "CRAPSH_ASK_MODEL": "qwen-ask",
+                "CRAPSH_GEN_MODEL": "qwen-gen",
             },
             clear=False,
         ):
@@ -233,6 +236,10 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(
             endpoint.feature_models["shell_question"],
             "qwen-ask",
+        )
+        self.assertEqual(
+            endpoint.feature_models["code_generation"],
+            "qwen-gen",
         )
         self.assertEqual(
             endpoint.feature_models["script_translation"],
@@ -676,6 +683,107 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("alpha", user)
         self.assertIn("beta", user)
 
+    def test_gen_parser_accepts_prompt_and_piped_context(self) -> None:
+        args = crapsh.build_parser().parse_args(
+            [
+                "gen",
+                "--cwd",
+                "/tmp/project",
+                "--prompt",
+                "write a Python add function",
+                "--stdin-file",
+                "/tmp/context.txt",
+            ]
+        )
+        self.assertEqual(args.subcmd, "gen")
+        self.assertEqual(args.prompt, "write a Python add function")
+        self.assertEqual(str(args.stdin_file), "/tmp/context.txt")
+
+    def test_local_gen_returns_code_without_actions(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                stdin_file = pathlib.Path(tmp) / "gen.stdin.txt"
+                stdin_file.write_text(
+                    "Existing API: def add(a, b): pass\n",
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    cwd="/tmp/project",
+                    prompt="implement the add function",
+                    stdin_file=stdin_file,
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_gen(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertIn("def add(a, b):", buf.getvalue())
+        self.assertIn("return a + b", buf.getvalue())
+        self.assertNotIn('"actions"', buf.getvalue())
+        routing = MockOllamaHandler.last_payload["routing_hints"]
+        self.assertEqual(routing["feature"], "code_generation")
+        self.assertIn(
+            "implement the add function",
+            routing["context"]["prompt"],
+        )
+        self.assertIn(
+            "Existing API",
+            routing["context"]["piped_context"],
+        )
+        messages = MockOllamaHandler.last_payload["messages"]
+        system = next(
+            message["content"]
+            for message in messages
+            if message["role"] == "system"
+        )
+        self.assertIn("Do not ask the user to execute or run", system)
+
+    def test_local_gen_can_return_clarifying_question(self) -> None:
+        with mock.patch(
+            "crapsh.generate_local",
+            return_value=(
+                "Which language should I generate?",
+                "lemur",
+            ),
+        ):
+            node = crapsh.Node(
+                "lemur",
+                "http://127.0.0.1:8080",
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            args = argparse.Namespace(
+                cwd="/tmp",
+                prompt="write a parser",
+                stdin_file=None,
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = crapsh.cmd_gen(node, args)
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            buf.getvalue().strip(),
+            "Which language should I generate?",
+        )
+
+    def test_gen_strips_outer_markdown_fence(self) -> None:
+        raw = "```python\ndef add(a, b):\n    return a + b\n```"
+        self.assertEqual(
+            crapsh.strip_generated_code(raw),
+            "def add(a, b):\n    return a + b",
+        )
+
     def test_qa_file_context_is_bounded_and_resolves_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cwd = pathlib.Path(tmp)
@@ -1104,6 +1212,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("_crapsh_normalize_pipe_aliases", source_text)
         self.assertIn("accept-line", source_text)
         self.assertIn("| ask", source_text)
+        self.assertIn("| gen", source_text)
         self.assertIn("| plan", source_text)
         self.assertIn("| qa", source_text)
 
@@ -1113,6 +1222,8 @@ class TestCrapshUnit(unittest.TestCase):
             f'source "{zsh_file}"\n'
             'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
             "'cat a |ask \\\"QA check\\\"')\"\n"
+            'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
+            "'cat a |gen \\\"implement a parser\\\"')\"\n"
             'printf "%s\\n" "$(_crapsh_normalize_pipe_aliases '
             "'echo \"a|ask b\"')\"\n"
         )
@@ -1124,6 +1235,7 @@ class TestCrapshUnit(unittest.TestCase):
         lines = proc.stdout.splitlines()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn('cat a | ask \\"QA check\\"', lines)
+        self.assertIn('cat a | gen \\"implement a parser\\"', lines)
         self.assertIn('echo "a|ask b"', lines)
 
     def test_plan_script_context_is_bounded_and_excludes_current_line(
@@ -1385,6 +1497,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_URL"], "http://127.0.0.1:8080")
         self.assertEqual(env["CRAPSH_MODEL"], "qwen4-swift-iq4-xs")
         self.assertEqual(env["CRAPSH_ASK_MODEL"], "")
+        self.assertEqual(env["CRAPSH_GEN_MODEL"], "")
         self.assertNotIn("CRAPSH_T1_URL", env)
         self.assertNotIn("CRAPSH_T2_URL", env)
         self.assertNotIn("CRAPSH_T3A_URL", env)
@@ -1605,6 +1718,48 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("Piped context received", proc.stdout)
         self.assertEqual(piped, "alpha\nbeta\n")
 
+    def test_zsh_gen_alias_returns_code_and_forwards_piped_context(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            piped_marker = pathlib.Path(tmp) / "piped.txt"
+            args_marker = pathlib.Path(tmp) / "args.txt"
+            fake_client.write_text(
+                (
+                    'import pathlib\n'
+                    'import sys\n'
+                    f'open("{args_marker}", "w").write(" ".join(sys.argv[1:]))\n'
+                    'stdin_file = pathlib.Path('
+                    'sys.argv[sys.argv.index("--stdin-file") + 1])\n'
+                    f'open("{piped_marker}", "w").write(stdin_file.read_text())\n'
+                    'print("def add(a, b):\\n    return a + b")\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'printf "Existing API: def add(a, b): pass\\n" '
+                '| gen "implement the add function"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            arguments = args_marker.read_text(encoding="utf-8")
+            piped = piped_marker.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("def add(a, b):", proc.stdout)
+        self.assertIn("return a + b", proc.stdout)
+        self.assertNotIn("QUEUED=", proc.stdout)
+        self.assertIn("gen --cwd", arguments)
+        self.assertIn("--prompt implement the add function", arguments)
+        self.assertEqual(piped, "Existing API: def add(a, b): pass\n")
+
     def test_zsh_qa_alias_forwards_files_and_piped_context(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1648,7 +1803,7 @@ class TestCrapshUnit(unittest.TestCase):
     def test_interactive_qa_is_denylisted(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         source_text = zsh_file.read_text(encoding="utf-8")
-        self.assertIn("plan ask model qa", source_text)
+        self.assertIn("plan ask gen model qa", source_text)
         self.assertIn("_CRAPSH_PREVIOUS_OUTPUT_FILE", source_text)
 
     def test_zsh_model_alias_queues_explicit_restart(self) -> None:
@@ -1880,7 +2035,7 @@ class TestCrapshUnit(unittest.TestCase):
         code = (
             f'source "{zsh_file}"\n'
             '_CRAPSH_LAST_CMD="git status"\n'
-            'for command in plan ask model qa "git status"; do\n'
+            'for command in plan ask gen model qa "git status"; do\n'
             '  _CRAPSH_OUTPUT_FILE=""\n'
             '  _crapsh_preexec "$command"\n'
             '  printf "%s:%s:%s\\n" "$command" '
@@ -1895,6 +2050,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("plan::git status\n", proc.stdout)
         self.assertIn("ask::git status\n", proc.stdout)
+        self.assertIn("gen::git status\n", proc.stdout)
         self.assertIn("model::git status\n", proc.stdout)
         self.assertIn("qa::git status\n", proc.stdout)
         self.assertIn("git status:", proc.stdout)

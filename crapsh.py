@@ -219,6 +219,7 @@ def load_config() -> Node:
         ).strip(),
         "log_summary": os.environ.get("CRAPSH_SUMMARIZE_MODEL", "").strip(),
         "shell_question": os.environ.get("CRAPSH_ASK_MODEL", "").strip(),
+        "code_generation": os.environ.get("CRAPSH_GEN_MODEL", "").strip(),
     }
     general_api = os.environ.get("CRAPSH_API_MODE", "openai").strip().lower()
     api_mode = os.environ.get("CRAPSH_API_MODE", general_api).strip().lower()
@@ -1473,6 +1474,72 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def strip_generated_code(raw: str) -> str:
+    """Remove one outer Markdown code fence from generated source."""
+    text = raw.strip()
+    lines = text.splitlines()
+    if len(lines) >= 2:
+        first = lines[0].strip()
+        last = lines[-1].strip()
+        if first.startswith("```") and last == "```":
+            return "\n".join(lines[1:-1]).strip()
+    return text
+
+
+def cmd_gen(node: Node, args: argparse.Namespace) -> int:
+    """Generate code from one prompt and optional piped context."""
+    try:
+        piped_context = read_piped_context(args)
+    except ValueError as exc:
+        print(f"[crapsh] {exc}", file=sys.stderr)
+        return 1
+
+    system = (
+        "You are a code generation assistant. Return source code or a "
+        "a concise clarification question when the prompt is genuinely "
+        "ambiguous or missing required details. Return raw source code "
+        "without Markdown fences or explanatory prose. Do not wrap code "
+        "in JSON or shell-menu data. Do not include shell commands that "
+        "install, compile, test, save, or run the code. Do not ask the "
+        "user to execute or run the generated code. Ask for clarification "
+        "only when it is needed to generate the correct result."
+    )
+    prompt = (
+        f"prompt: {args.prompt}\n"
+        f"piped_context:\n{piped_context or '(none)'}\n"
+        f"cwd: {args.cwd}"
+    )
+    try:
+        raw, _ = generate_local(
+            node,
+            prompt,
+            system,
+            json_mode=False,
+            task="code_generation",
+            routing_context={
+                "prompt": args.prompt,
+                "piped_context": piped_context,
+                "cwd": args.cwd,
+            },
+        )
+    except Exception as exc:
+        print(
+            f"[crapsh] Code generation failed: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+
+    generated = strip_generated_code(raw)
+    if not generated:
+        print(
+            "[crapsh] Code generation returned no output.",
+            file=sys.stderr,
+        )
+        return 1
+    print(generated)
+    return 0
+
+
 def cmd_qa(node: Node, args: argparse.Namespace) -> int:
     """Run read-only QA review across files and piped context."""
     files = list(getattr(args, "files", []))
@@ -1916,6 +1983,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ask.add_argument("--git-status", default="")
     p_ask.add_argument("--history", default="")
     p_ask.add_argument("--output-tail", default="")
+    p_gen = sub.add_parser("gen")
+    p_gen.add_argument("--cwd", default=".")
+    p_gen.add_argument("--prompt", default="")
+    p_gen.add_argument("--stdin-file", type=pathlib.Path)
     p_qa = sub.add_parser("qa")
     p_qa.add_argument("--cwd", default=".")
     p_qa.add_argument("--stdin-file", type=pathlib.Path)
@@ -1959,6 +2030,11 @@ def main(argv: list[str] | None = None) -> int:
             p = build_parser()
             p.error("ask requires --question unless --reset is used")
         return cmd_ask(node, args)
+    if args.subcmd == "gen":
+        if not args.prompt.strip():
+            p = build_parser()
+            p.error("gen requires --prompt")
+        return cmd_gen(node, args)
     if args.subcmd == "qa":
         args.files = [
             *getattr(args, "named_files", []),
