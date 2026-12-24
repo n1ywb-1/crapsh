@@ -584,16 +584,17 @@ class TestCrapshUnit(unittest.TestCase):
             state_dir = pathlib.Path(tmp)
             session_dir, files = planui.create_session(
                 state_dir,
-                ["list files", "show git status"],
+                ["# deploy app", "list files", "show git status"],
             )
             try:
                 self.assertEqual(
                     files.natural.read_text(encoding="utf-8"),
-                    "list files\nshow git status\n",
+                    "# deploy app\nlist files\nshow git status\n",
                 )
-                self.assertIn("Translated commands", files.command.read_text(
-                    encoding="utf-8"
-                ))
+                self.assertEqual(
+                    files.command.read_text(encoding="utf-8").splitlines()[0],
+                    "# deploy app",
+                )
                 self.assertEqual(session_dir.parent, state_dir)
                 self.assertEqual(
                     files.natural.stat().st_mode & 0o777,
@@ -616,6 +617,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn('"<F2>"', script)
         self.assertIn("vim.fn.confirm", script)
         self.assertIn("all_translated", script)
+        self.assertIn("is_comment", script)
         self.assertIn("#!/usr/bin/env zsh", script)
         self.assertIn("job <= 0", script)
         self.assertIn("for index, text in ipairs(previous)", script)
@@ -626,10 +628,63 @@ class TestCrapshUnit(unittest.TestCase):
             self.skipTest("Neovim is unavailable")
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = pathlib.Path(tmp)
-            _, files = planui.create_session(state_dir, ["list files"])
+            _, files = planui.create_session(
+                state_dir,
+                ["# inspect files", "list files"],
+            )
             fake_client = state_dir / "fake_plan_client.py"
             fake_client.write_text(
                 'print("ls -la")\n',
+                encoding="utf-8",
+            )
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "CRAPSH_PLAN_NATURAL": str(files.natural),
+                    "CRAPSH_PLAN_COMMAND": str(files.command),
+                    "CRAPSH_PLAN_ACTION": str(files.action),
+                    "CRAPSH_PLAN_CWD": "/tmp",
+                    "CRAPSH_PLAN_PYTHON": sys.executable,
+                    "CRAPSH_PLAN_CLIENT": str(fake_client),
+                    "CRAPSH_PLAN_HEADLESS_TEST": "1",
+                }
+            )
+            test_script = pathlib.Path(__file__).with_name("plan_nvim.lua")
+            proc = subprocess.run(
+                [
+                    nvim,
+                    "--headless",
+                    "-u",
+                    str(pathlib.Path.home() / ".config/nvim/init.lua"),
+                    "-S",
+                    str(test_script),
+                ],
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                files.command.read_text(encoding="utf-8").strip(),
+                "# inspect files\nls -la",
+            )
+
+    def test_plan_comment_text_is_not_sent_to_translator(self) -> None:
+        nvim = shutil.which("nvim")
+        if nvim is None:
+            self.skipTest("Neovim is unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = pathlib.Path(tmp)
+            _, files = planui.create_session(state_dir, ["# note"])
+            marker = state_dir / "translated"
+            fake_client = state_dir / "fake_plan_client.py"
+            fake_client.write_text(
+                (
+                    'from pathlib import Path\n'
+                    f'Path("{marker}").write_text("called")\n'
+                    'print("unexpected")\n'
+                ),
                 encoding="utf-8",
             )
             environment = os.environ.copy()
@@ -661,9 +716,10 @@ class TestCrapshUnit(unittest.TestCase):
                 timeout=10,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(marker.exists())
             self.assertEqual(
                 files.command.read_text(encoding="utf-8").strip(),
-                "ls -la",
+                "# note",
             )
 
     def test_local_plan_line_translation(self) -> None:
@@ -887,7 +943,7 @@ class TestCrapshUnit(unittest.TestCase):
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("planedit", proc.stdout)
-        self.assertIn("--initial list files", proc.stdout)
+        self.assertIn("--initial # list files", proc.stdout)
         self.assertIn(f"--cwd {tmp}", proc.stdout)
 
     def test_zsh_inference_can_be_cancelled_explicitly(self) -> None:

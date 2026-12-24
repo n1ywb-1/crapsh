@@ -33,6 +33,10 @@ local frame = 1
 local spinner = { "-", "\\", "|", "/" }
 local debounce = nil
 
+local function is_comment(text)
+  return text:match("^%s*#") ~= nil
+end
+
 local function command_lines()
   local lines = vim.api.nvim_buf_get_lines(command_buf, 0, -1, false)
   if #lines == 1 and lines[1]:match("^# Translated") then
@@ -135,6 +139,12 @@ local function enqueue(index, text)
     set_command(index, "")
     return
   end
+  if is_comment(text) then
+    translated[index] = true
+    revisions[index] = (revisions[index] or 0) + 1
+    set_command(index, text)
+    return
+  end
   translated[index] = false
   revisions[index] = (revisions[index] or 0) + 1
   table.insert(queue, {
@@ -182,7 +192,11 @@ end
 local function all_translated()
   local current = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
   for index, text in ipairs(current) do
-    if not text:match("^%s*$") and translated[index] ~= true then
+    if
+      not text:match("^%s*$")
+      and not is_comment(text)
+      and translated[index] ~= true
+    then
       return false
     end
   end

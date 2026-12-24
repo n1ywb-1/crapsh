@@ -12,6 +12,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - placeholder-aware completion for `{{field}}` and quoted `<field>`
 - `ask` shell-context questions with command-choice menus
 - `plan` side-by-side natural-language shell-script editor
+- mirrored, non-translated `#` comment lines
 - queued line translation with stale-result rejection
 - next-action planning
 - untimed foreground `fzf` selection after planner inference

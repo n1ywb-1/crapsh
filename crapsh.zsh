@@ -385,7 +385,10 @@ ask() {
 }
 
 plan() {
-  local initial="$*"
+  local initial=""
+  if (( $# > 0 )); then
+    initial="# $*"
+  fi
   python3 "$CRAPSH_PY" planedit \
     --cwd "$PWD" \
     --initial "$initial"

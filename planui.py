@@ -39,7 +39,14 @@ def create_session(
         "\n".join(initial or [""]) + "\n",
         encoding="utf-8",
     )
-    command.write_text("# Translated commands appear here.\n", encoding="utf-8")
+    command.write_text(
+        "\n".join(
+            line if line.lstrip().startswith("#") else ""
+            for line in (initial or [""])
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     natural.chmod(0o600)
     command.chmod(0o600)
     return session_dir, PlanFiles(

@@ -134,6 +134,10 @@ plan
 plan "list large files"
 ```
 
+Any arguments passed to `plan` become a comment on the first line in both
+panes. Lines beginning with `#` (including indented comments) are copied to
+the command pane without translation or inference.
+
 Type one natural-language step per line. Press Enter to queue that line and
 continue writing the next step immediately. If a line is edited, the new
 revision is queued automatically after a short pause. Translations run in
