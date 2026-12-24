@@ -1832,12 +1832,55 @@ class TestCrapshUnit(unittest.TestCase):
         )
         self.assertTrue(kwargs["pipe_seed"])
 
+    def test_preexec_bypasses_capture_when_all_fds_are_tty(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn(
+            "[[ -t 0 && -t 1 && -t 2 ]]",
+            source_text,
+        )
+        self.assertNotIn("  vim view ", source_text)
+
+    def test_view_in_pty_is_not_captured_or_warned(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            text_file = pathlib.Path(tmp) / "swatchfiles.list"
+            text_file.write_text("alpha\nbeta\n", encoding="utf-8")
+            master, slave = pty.openpty()
+            proc = subprocess.Popen(
+                [
+                    "zsh",
+                    "-f",
+                    "-i",
+                    "-c",
+                    f'source "{zsh_file}"; view "{text_file}"',
+                ],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                start_new_session=True,
+            )
+            os.close(slave)
+            try:
+                time.sleep(0.5)
+                os.write(master, b":qa\r")
+                proc.wait(timeout=5)
+                output = os.read(master, 16384)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                os.close(master)
+        decoded = output.decode("utf-8", errors="replace")
+        self.assertNotIn("Output is not to a terminal", decoded)
+        self.assertNotIn("Input is not from a terminal", decoded)
+
     def test_interactive_tuis_are_not_captured(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         code = (
             f'source "{zsh_file}"\n'
             '_CRAPSH_LAST_CMD="git status"\n'
-            'for command in plan ask model; do\n'
+            'for command in plan ask model qa "git status"; do\n'
             '  _CRAPSH_OUTPUT_FILE=""\n'
             '  _crapsh_preexec "$command"\n'
             '  printf "%s:%s:%s\\n" "$command" '
@@ -1853,6 +1896,9 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("plan::git status\n", proc.stdout)
         self.assertIn("ask::git status\n", proc.stdout)
         self.assertIn("model::git status\n", proc.stdout)
+        self.assertIn("qa::git status\n", proc.stdout)
+        self.assertIn("git status:", proc.stdout)
+        self.assertIn(":git status\n", proc.stdout)
 
     def test_zsh_inference_can_be_cancelled_explicitly(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

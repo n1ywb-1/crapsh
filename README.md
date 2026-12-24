@@ -300,6 +300,14 @@ capture entirely. This keeps Neovim/fzf attached to the real terminal and
 prevents automatic post-command inference from treating the TUI invocation as
 an ordinary shell command.
 
+Crapsh also bypasses output capture whenever stdin, stdout, and stderr are all
+TTY devices. This is general terminal-TTY protection, not a list of known
+program names: `view`, `less`, Neovim, `fzf`, pagers, editors, and other
+terminal programs retain their real stdin/stdout/stderr so they can detect the
+terminal correctly. Capture remains available for ordinary output and for
+non-TTY/pipeline contexts. The `sf` command keeps its own explicit output
+capture behavior.
+
 Saved scripts and approved temporary runs use Zsh. An `F2` run requires
 explicit confirmation. Run/save are blocked until every nonblank line has a
 current successful translation.

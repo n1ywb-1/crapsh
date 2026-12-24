@@ -76,6 +76,11 @@ _crapsh_should_capture() {
 _crapsh_preexec() {
   local command_text="${1:-}"
   [[ -n "${command_text//[[:space:]]/}" ]] || return 0
+  if [[ -t 0 && -t 1 && -t 2 ]]; then
+    _CRAPSH_OUTPUT_FILE=""
+    _CRAPSH_STDERR_FILE=""
+    return 0
+  fi
   _crapsh_should_capture "$command_text" || return 0
   _CRAPSH_LAST_CMD="$1"
   _CRAPSH_STDERR_FILE=""
