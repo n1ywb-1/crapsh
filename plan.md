@@ -13,7 +13,11 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - partial command completion
 - placeholder-aware completion for `{{field}}` and quoted `<field>`
 - `ask` shell-context questions with command-choice menus
+- piped-context support for `ask` and `plan`
 - `plan` side-by-side natural-language shell-script editor
+- generated plan steps seed normal line translation in the shell pane
+- saved/running plans alternate natural-language progress echo lines with commands
+- saved/running plans are validated by ShellCheck before mutation
 - mirrored, non-translated `#` comment lines
 - queued line translation with stale-result rejection
 - no translation until cursor leaves a changed line

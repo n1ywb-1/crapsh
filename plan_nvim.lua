@@ -4,6 +4,7 @@ local action_path = assert(vim.env.CRAPSH_PLAN_ACTION)
 local plan_cwd = assert(vim.env.CRAPSH_PLAN_CWD)
 local plan_python = assert(vim.env.CRAPSH_PLAN_PYTHON)
 local plan_client = assert(vim.env.CRAPSH_PLAN_CLIENT)
+local pipe_seed = vim.env.CRAPSH_PLAN_PIPE_SEED == "1"
 
 vim.opt.mouse = "a"
 vim.opt.mousemoveevent = false
@@ -506,6 +507,54 @@ local function all_translated()
   return true
 end
 
+local function shell_quote(text)
+  local cleaned = text:gsub("[\r\n]+", " ")
+  return "'" .. cleaned:gsub("'", "'\"'\"'") .. "'"
+end
+
+local function interleaved_script_lines()
+  local natural = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
+  local commands = command_lines()
+  local lines = {}
+  for index, text in ipairs(natural) do
+    if not text:match("^%s*$") then
+      if is_comment(text) then
+        local spoken = text:gsub("^%s*#%s*", "")
+        if spoken ~= "" then
+          lines[#lines + 1] = "printf '%s\\n' " .. shell_quote(spoken)
+        end
+      else
+        lines[#lines + 1] = "printf '%s\\n' " .. shell_quote(text)
+        local command = commands[index] or ""
+        if command ~= "" then
+          lines[#lines + 1] = command
+        end
+      end
+    end
+  end
+  return lines
+end
+
+local function validate_shell_script(lines)
+  if vim.fn.executable("shellcheck") ~= 1 then
+    return false, "shellcheck is unavailable"
+  end
+  local script = table.concat(lines, "\n") .. "\n"
+  local errors = vim.fn.systemlist({
+    "shellcheck",
+    "-S",
+    "style",
+    "-s",
+    "bash",
+    "-",
+  }, script)
+  local rc = vim.v.shell_error
+  if rc ~= 0 then
+    return false, table.concat(errors, "\n")
+  end
+  return true, ""
+end
+
 local function save_translated()
   if pending_work() then
     vim.notify("Wait for command translations to finish.", vim.log.levels.WARN)
@@ -520,8 +569,17 @@ local function save_translated()
       return
     end
     local target = vim.fn.expand(path)
+    local script_lines = interleaved_script_lines()
+    local valid, reason = validate_shell_script(script_lines)
+    if not valid then
+      vim.notify(
+        "ShellCheck rejected the script:\n" .. reason,
+        vim.log.levels.ERROR
+      )
+      return
+    end
     local contents = { "#!/usr/bin/env zsh" }
-    vim.list_extend(contents, command_lines())
+    vim.list_extend(contents, script_lines)
     vim.fn.writefile(contents, target)
     vim.uv.fs_chmod(target, 448)
     vim.notify("Saved " .. target)
@@ -535,6 +593,15 @@ local function run_translated()
   end
   if not all_translated() then
     vim.notify("Fix failed or stale translations before running.", vim.log.levels.WARN)
+    return
+  end
+  local script_lines = interleaved_script_lines()
+  local valid, reason = validate_shell_script(script_lines)
+  if not valid then
+    vim.notify(
+      "ShellCheck rejected the script:\n" .. reason,
+      vim.log.levels.ERROR
+    )
     return
   end
   local choice = vim.fn.confirm(
@@ -615,6 +682,18 @@ for index, text in ipairs(previous) do
     translated[index] = false
     set_command(index, "")
   end
+end
+if pipe_seed then
+  vim.schedule(function()
+    if exiting then
+      return
+    end
+    for index, text in ipairs(previous) do
+      if not text:match("^%s*$") and not is_comment(text) then
+        leave_line(index)
+      end
+    end
+  end)
 end
 last_cursor_line = vim.api.nvim_win_get_cursor(natural_win)[1]
 

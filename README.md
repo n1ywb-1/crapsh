@@ -155,6 +155,16 @@ Ask for a command in natural language, or ask a shell-context question:
 ask "how do I set an upstream for this branch?"
 ```
 
+Pipe file or command context into `ask`:
+
+```sh
+cat somefile | ask "what is in this file?"
+rg "TODO" src/ | ask "summarize these matches"
+```
+
+Piped text is bounded, added to the current request, and retained with the
+owner-only per-Zsh ask transcript. The piped text is not executed.
+
 Treat `ask` as a natural-language shell command: the model should prioritize
 safe, concrete commands for imperative requests, with a brief explanation. For
 questions about files, services, or system state that are not present in the
@@ -190,6 +200,16 @@ plan
 plan "list large files"
 ```
 
+Pipe context into `plan` to generate a natural-language plan first:
+
+```sh
+cat somefile | plan "review this file"
+rg "TODO" src/ | plan "triage these matches"
+```
+
+The plan title and generated natural-language steps open in the left Neovim
+pane. The normal line-translation queue fills the shell-command pane.
+
 Any arguments passed to `plan` become a comment on the first line in both
 panes. Lines beginning with `#` (including indented comments) are copied to
 the command pane without translation or inference. With no arguments, line
@@ -217,6 +237,13 @@ are ignored. No command is executed while translating or editing.
 - `Ctrl+S`: save the translated script to a path
 - `F2`: review and approve execution
 - `:qa` or `<leader>pc`: cancel
+
+Saved and approved scripts contain natural-language progress lines as
+properly quoted `printf '%s\\n' '...'` statements before their generated
+commands. This makes the script report what it is doing while it runs.
+Before save or execution, the complete generated script is passed to
+ShellCheck. A missing or failing ShellCheck check blocks save/run and reports
+the diagnostics so the plan or commands can be corrected first.
 
 All normal Neovim navigation, edits, and configured AI features remain
 available. Planner mouse input is enabled, with startup terminal capability

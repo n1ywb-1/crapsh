@@ -357,6 +357,18 @@ ask() {
   }
 
   local question="$*"
+  local piped_context_file=""
+  local -a stdin_args=()
+  if [[ ! -t 0 ]]; then
+    piped_context_file="${CRAPSH_STATE_DIR}/ask.stdin.$$.txt"
+    cat > "$piped_context_file"
+    if [[ -s "$piped_context_file" ]]; then
+      stdin_args=(--stdin-file "$piped_context_file")
+    else
+      rm -f -- "$piped_context_file"
+      piped_context_file=""
+    fi
+  fi
   local git_st=""
   git_st="$(git status -s 2>/dev/null | head -n 10)"
   local history_text=""
@@ -376,13 +388,15 @@ ask() {
     --exit-code "$_CRAPSH_PREVIOUS_EXIT" \
     --git-status "$git_st" \
     --history "$history_text" \
-    --output-tail "$output_tail"
+    --output-tail "$output_tail" \
+    "${stdin_args[@]}"
   local spinner_rc=$?
   local ask_json=""
   if (( spinner_rc == 0 )); then
     ask_json="$(cat -- "$ask_output" 2>/dev/null)"
   fi
   rm -f -- "$ask_output"
+  [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
   [[ -n "$ask_json" ]] || return $spinner_rc
 
   local answer
@@ -406,9 +420,25 @@ plan() {
   if (( $# > 0 )); then
     initial="# $*"
   fi
+  local piped_context_file=""
+  local -a stdin_args=()
+  if [[ ! -t 0 ]]; then
+    piped_context_file="${CRAPSH_STATE_DIR}/plan.stdin.$$.txt"
+    cat > "$piped_context_file"
+    if [[ -s "$piped_context_file" ]]; then
+      stdin_args=(--stdin-file "$piped_context_file")
+    else
+      rm -f -- "$piped_context_file"
+      piped_context_file=""
+    fi
+  fi
   python3 "$CRAPSH_PY" planedit \
     --cwd "$PWD" \
-    --initial "$initial"
+    --initial "$initial" \
+    "${stdin_args[@]}"
+  local rc=$?
+  [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+  return $rc
 }
 
 ikllama-start() {

@@ -27,6 +27,7 @@ LAST_LOG = STATE_DIR / "last.log"
 LAST_DIGEST = STATE_DIR / "last.digest"
 ASK_HISTORY_LIMIT = 4
 ASK_HISTORY_MAX_CHARS = 8000
+ASK_PIPED_CONTEXT_MAX_CHARS = 24000
 
 
 @dataclasses.dataclass(frozen=True)
@@ -913,11 +914,15 @@ def load_ask_history(path: pathlib.Path | None) -> list[dict[str, str]]:
             or not isinstance(item.get("commands"), str)
         ):
             raise ValueError("Ask history contains an invalid turn")
+        piped_context = item.get("piped_context", "")
+        if not isinstance(piped_context, str):
+            raise ValueError("Ask history contains an invalid piped context")
         history.append(
             {
                 "question": item["question"],
                 "answer": item["answer"],
                 "commands": item["commands"],
+                "piped_context": piped_context,
             }
         )
     return history[-ASK_HISTORY_LIMIT:]
@@ -929,6 +934,11 @@ def format_ask_history(history: list[dict[str, str]]) -> str:
         (
             f"Q: {turn['question']}\n"
             f"A: {turn['answer']}"
+            + (
+                f"\nPiped context:\n{turn.get('piped_context', '')}"
+                if turn.get("piped_context", "")
+                else ""
+            )
             + (
                 f"\nCommands: {turn['commands']}"
                 if turn["commands"]
@@ -944,11 +954,44 @@ def format_ask_history(history: list[dict[str, str]]) -> str:
     return marker + text[-(ASK_HISTORY_MAX_CHARS - len(marker)) :]
 
 
+def bound_ask_piped_context(text: str) -> str:
+    """Bound piped context while retaining both head and tail evidence."""
+    text = text.strip()
+    if len(text) <= ASK_PIPED_CONTEXT_MAX_CHARS:
+        return text
+    marker = "\n[... piped content omitted ...]\n"
+    available = ASK_PIPED_CONTEXT_MAX_CHARS - len(marker)
+    head_size = available // 2
+    tail_size = available - head_size
+    return text[:head_size] + marker + text[-tail_size:]
+
+
+def read_piped_context(args: argparse.Namespace) -> str:
+    """Read piped context from an explicit file or non-TTY stdin."""
+    stdin_file = getattr(args, "stdin_file", None)
+    text = ""
+    if stdin_file is not None:
+        try:
+            text = pathlib.Path(stdin_file).read_text(
+                encoding="utf-8",
+                errors="replace",
+            )
+        except OSError as error:
+            raise ValueError(f"Piped context unavailable: {error}") from error
+    elif not sys.stdin.isatty():
+        try:
+            text = sys.stdin.read()
+        except (OSError, UnicodeError) as error:
+            raise ValueError(f"Piped context unavailable: {error}") from error
+    return bound_ask_piped_context(text)
+
+
 def save_ask_turn(
     path: pathlib.Path | None,
     question: str,
     answer: str,
     actions: list[dict[str, str]],
+    piped_context: str = "",
 ) -> None:
     """Atomically append one bounded ask turn with private permissions."""
     if path is None:
@@ -962,6 +1005,7 @@ def save_ask_turn(
                 action["cmd"]
                 for action in actions
             ),
+            "piped_context": piped_context,
         }
     )
     history = history[-ASK_HISTORY_LIMIT:]
@@ -1029,6 +1073,20 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
             conversation_file.unlink(missing_ok=True)
         print(json.dumps({"reset": True}))
         return 0
+    try:
+        piped_context = read_piped_context(args)
+    except ValueError as exc:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "answer": "",
+                    "actions": [],
+                    "reason": str(exc),
+                }
+            )
+        )
+        return 1
     digest = ""
     if LAST_DIGEST.exists():
         digest = LAST_DIGEST.read_text(
@@ -1073,6 +1131,7 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
     prompt = (
         f"question: {args.question}\n"
         f"recent_conversation:\n{conversation or '(none)'}\n"
+        f"piped_context:\n{piped_context or '(none)'}\n"
         f"cwd: {args.cwd}\n"
         f"last_cmd: {args.last_cmd}\n"
         f"exit_code: {args.exit_code}\n"
@@ -1091,6 +1150,7 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
             routing_context={
                 "question": args.question,
                 "recent_conversation": conversation,
+                "piped_context": piped_context,
                 "cwd": args.cwd,
                 "last_exit_code": args.exit_code,
                 "history": history,
@@ -1122,6 +1182,7 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
             str(args.question),
             answer,
             actions,
+            piped_context,
         )
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         print(
@@ -1147,6 +1208,67 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def clean_natural_plan_steps(steps: object) -> list[str]:
+    """Normalize model-generated natural-language plan steps."""
+    if not isinstance(steps, list):
+        return []
+    cleaned: list[str] = []
+    for step in steps:
+        if not isinstance(step, str):
+            continue
+        text = step.strip()
+        if not text or text.startswith("#"):
+            continue
+        text = re.sub(r"^\d+[.)]\s*", "", text)
+        text = re.sub(r"^[-*]\s+", "", text)
+        if text:
+            cleaned.append(text)
+    return cleaned[:20]
+
+
+def generate_natural_plan(
+    node: Node,
+    cwd: str,
+    title: str,
+    piped_context: str,
+) -> tuple[str, list[str]]:
+    """Generate natural-language plan title and steps from piped context."""
+    system = (
+        "You are a shell planning assistant. Convert the supplied piped "
+        "context and optional title into a short, actionable natural-language "
+        "plan. Return ONLY JSON in this shape: "
+        '{"title": "short plan title", "steps": '
+        '["natural-language step", "natural-language step"]}. '
+        "Use one imperative or investigative step per line. Do not output "
+        "shell commands, comments, fences, or explanations."
+    )
+    prompt = (
+        f"cwd: {cwd}\n"
+        f"title: {title or '(none)'}\n"
+        f"piped_context:\n{piped_context}"
+    )
+    raw, _ = generate_local(
+        node,
+        prompt,
+        system,
+        json_mode=True,
+        task="plan_generation",
+        routing_context={
+            "cwd": cwd,
+            "title": title,
+            "piped_context": piped_context,
+        },
+    )
+    parsed = parse_json_object(raw)
+    generated_title = str(parsed.get("title", "")).strip()
+    steps = clean_natural_plan_steps(parsed.get("steps"))
+    if not steps:
+        raise RuntimeError("Plan generation returned no natural-language steps")
+    if not generated_title:
+        generated_title = title or "Piped context plan"
+    return generated_title, steps
+
+
 def cmd_plan_editor(node: Node, args: argparse.Namespace) -> int:
     """Open Neovim for the natural-language shell plan editor."""
     import planui
@@ -1154,15 +1276,44 @@ def cmd_plan_editor(node: Node, args: argparse.Namespace) -> int:
     cwd = pathlib.Path(args.cwd).resolve()
     state_dir = STATE_DIR / "plans"
     shell = pathlib.Path(os.environ.get("SHELL", "/usr/bin/zsh"))
-    initial = args.initial.splitlines()
-    if not initial:
-        initial = [""]
+    try:
+        piped_context = read_piped_context(args)
+    except ValueError as error:
+        print(
+            f"[crapsh] Plan editor unavailable: {error}",
+            file=sys.stderr,
+        )
+        return 1
+
+    initial_text = str(getattr(args, "initial", "")).strip()
+    initial_title = re.sub(r"^#\s*", "", initial_text).strip()
+    initial = initial_text.splitlines() if initial_text else [""]
+    pipe_seed = bool(piped_context)
+    if piped_context:
+        try:
+            generated_title, steps = generate_natural_plan(
+                node,
+                str(cwd),
+                initial_title,
+                piped_context,
+            )
+        except Exception as error:
+            print(
+                f"[crapsh] Plan generation failed: {error}",
+                file=sys.stderr,
+            )
+            return 1
+        initial = [
+            f"# {generated_title}",
+            *steps,
+        ]
     try:
         return planui.run_editor(
             cwd=cwd,
             state_dir=state_dir,
             shell=shell,
             initial=initial,
+            pipe_seed=pipe_seed,
         )
     except (OSError, RuntimeError) as error:
         print(f"[crapsh] Plan editor unavailable: {error}", file=sys.stderr)
@@ -1356,6 +1507,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ask = sub.add_parser("ask")
     p_ask.add_argument("--cwd", default=".")
     p_ask.add_argument("--question", default="")
+    p_ask.add_argument("--stdin-file", type=pathlib.Path)
     p_ask.add_argument("--conversation-file", type=pathlib.Path)
     p_ask.add_argument("--reset", action="store_true")
     p_ask.add_argument("--last-cmd", default="")
@@ -1366,6 +1518,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan_edit = sub.add_parser("planedit")
     p_plan_edit.add_argument("--cwd", default=".")
     p_plan_edit.add_argument("--initial", default="")
+    p_plan_edit.add_argument("--stdin-file", type=pathlib.Path)
     p_plan_line = sub.add_parser("planline")
     p_plan_line.add_argument("--cwd", default=".")
     p_plan_line.add_argument("--natural-line", required=True)

@@ -619,6 +619,63 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("instead of inventing details", system)
         self.assertIn("rg, grep, or find", system)
 
+    def test_ask_reads_bounded_piped_context(self) -> None:
+        piped = "prefix\n" + ("x" * 30000) + "\nsuffix"
+        bounded = crapsh.bound_ask_piped_context(piped)
+        self.assertLessEqual(
+            len(bounded),
+            crapsh.ASK_PIPED_CONTEXT_MAX_CHARS,
+        )
+        self.assertIn("prefix", bounded)
+        self.assertIn("suffix", bounded)
+        self.assertIn("piped content omitted", bounded)
+
+    def test_local_ask_includes_piped_context_in_prompt(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                stdin_file = pathlib.Path(tmp) / "ask.stdin.txt"
+                stdin_file.write_text(
+                    "alpha\nbeta\n",
+                    encoding="utf-8",
+                )
+                args = argparse.Namespace(
+                    cwd="/tmp",
+                    question="what is in this file?",
+                    stdin_file=stdin_file,
+                    last_cmd="",
+                    exit_code=0,
+                    git_status="",
+                    history="",
+                    output_tail="",
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_ask(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0, buf.getvalue())
+        routing = MockOllamaHandler.last_payload["routing_hints"]
+        self.assertIn("alpha", routing["context"]["piped_context"])
+        self.assertIn("beta", routing["context"]["piped_context"])
+        messages = MockOllamaHandler.last_payload["messages"]
+        user = next(
+            message["content"]
+            for message in messages
+            if message["role"] == "user"
+        )
+        self.assertIn("piped_context:", user)
+        self.assertIn("alpha", user)
+        self.assertIn("beta", user)
+
     def test_ask_reuses_bounded_per_shell_conversation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             history_file = pathlib.Path(tmp) / "ask.history.json"
@@ -811,12 +868,19 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("#!/usr/bin/env zsh", script)
         self.assertIn("job <= 0", script)
         self.assertIn("for index, text in ipairs(previous)", script)
+        self.assertIn("CRAPSH_PLAN_PIPE_SEED", script)
+        self.assertIn("leave_line(index)", script)
         self.assertIn('"--script-context"', script)
         self.assertIn("build_script_context", script)
         self.assertIn("nvim_win_is_valid", script)
         self.assertIn("VimLeavePre", script)
         self.assertIn("spinner_timer:stop()", script)
         self.assertIn("mouse_capture_timer:stop()", script)
+        self.assertIn("shellcheck", script)
+        self.assertIn("shell_quote", script)
+        self.assertIn("interleaved_script_lines", script)
+        self.assertIn("validate_shell_script", script)
+        self.assertIn("ShellCheck rejected", script)
 
     def test_plan_nvim_waits_for_line_exit_and_cancels_line_jobs(self) -> None:
         script = pathlib.Path(__file__).with_name(
@@ -1317,6 +1381,41 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("--conversation-file", arguments)
         self.assertIn("ask.history.", arguments)
 
+    def test_zsh_ask_alias_forwards_piped_context_file(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            marker = pathlib.Path(tmp) / "piped.txt"
+            fake_client.write_text(
+                (
+                    'import json\n'
+                    'import pathlib\n'
+                    'import sys\n'
+                    'stdin_file = pathlib.Path('
+                    'sys.argv[sys.argv.index("--stdin-file") + 1])\n'
+                    f'open("{marker}", "w").write(stdin_file.read_text())\n'
+                    'print(json.dumps({"node": "test", '
+                    '"answer": "Piped context received", "actions": []}))\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                'zle() { :; }\n'
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'printf "alpha\\nbeta\\n" | ask "what is in this file?"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            piped = marker.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Piped context received", proc.stdout)
+        self.assertEqual(piped, "alpha\nbeta\n")
+
     def test_zsh_model_alias_queues_explicit_restart(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1412,6 +1511,91 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("planedit", proc.stdout)
         self.assertIn("--initial # list files", proc.stdout)
         self.assertIn(f"--cwd {tmp}", proc.stdout)
+
+    def test_zsh_plan_alias_forwards_piped_context_file(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            marker = pathlib.Path(tmp) / "piped-plan.txt"
+            fake_client.write_text(
+                (
+                    'import pathlib\n'
+                    'import sys\n'
+                    'stdin_file = pathlib.Path('
+                    'sys.argv[sys.argv.index("--stdin-file") + 1])\n'
+                    f'open("{marker}", "w").write(stdin_file.read_text())\n'
+                    'print("planedit")\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'printf "first line\\nsecond line\\n" | plan "review input"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+                cwd=tmp,
+            )
+            piped = marker.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(piped, "first line\nsecond line\n")
+
+    def test_plan_editor_generates_steps_from_piped_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stdin_file = pathlib.Path(tmp) / "plan.stdin.txt"
+            stdin_file.write_text(
+                "Alpha data\nBeta data\n",
+                encoding="utf-8",
+            )
+            args = argparse.Namespace(
+                cwd=tmp,
+                initial="# Review input",
+                stdin_file=stdin_file,
+            )
+            generated = json.dumps(
+                {
+                    "title": "Review input",
+                    "steps": [
+                        "Read the Alpha data",
+                        "Compare it with the Beta data",
+                        "Summarize the differences",
+                    ],
+                }
+            )
+            node = crapsh.Node(
+                "lemur",
+                "http://127.0.0.1:8080",
+                "qwen4-swift-iq4-xs",
+                300.0,
+                "openai",
+            )
+            with (
+                mock.patch(
+                    "crapsh.generate_local",
+                    return_value=(generated, "lemur"),
+                ),
+                mock.patch(
+                    "planui.run_editor",
+                    return_value=0,
+                ) as run_editor,
+            ):
+                rc = crapsh.cmd_plan_editor(node, args)
+        self.assertEqual(rc, 0)
+        kwargs = run_editor.call_args.kwargs
+        self.assertEqual(
+            kwargs["initial"],
+            [
+                "# Review input",
+                "Read the Alpha data",
+                "Compare it with the Beta data",
+                "Summarize the differences",
+            ],
+        )
+        self.assertTrue(kwargs["pipe_seed"])
 
     def test_interactive_tuis_are_not_captured(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

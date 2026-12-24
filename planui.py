@@ -66,6 +66,7 @@ def _nvim_environment(
     cwd: pathlib.Path,
     python: pathlib.Path,
     client: pathlib.Path,
+    pipe_seed: bool,
 ) -> dict[str, str]:
     """Build one fail-closed Neovim planner environment."""
     environment = dict(os.environ)
@@ -77,6 +78,7 @@ def _nvim_environment(
             "CRAPSH_PLAN_CWD": str(cwd),
             "CRAPSH_PLAN_PYTHON": str(python),
             "CRAPSH_PLAN_CLIENT": str(client),
+            "CRAPSH_PLAN_PIPE_SEED": "1" if pipe_seed else "0",
         }
     )
     return environment
@@ -122,6 +124,7 @@ def run_editor(
     state_dir: pathlib.Path,
     shell: pathlib.Path,
     initial: Sequence[str],
+    pipe_seed: bool = False,
     python: pathlib.Path | None = None,
     client: pathlib.Path | None = None,
     config: pathlib.Path | None = None,
@@ -155,6 +158,7 @@ def run_editor(
             cwd=cwd,
             python=python_path,
             client=client_path,
+            pipe_seed=pipe_seed,
         )
         startup = [
             "set mouse=a",
