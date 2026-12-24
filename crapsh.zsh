@@ -384,6 +384,13 @@ ask() {
   return 0
 }
 
+plan() {
+  local initial="$*"
+  python3 "$CRAPSH_PY" planedit \
+    --cwd "$PWD" \
+    --initial "$initial"
+}
+
 # ZLE widget: Ctrl+G opens Tier 1 next-action TUI
 _crapsh_tui_widget() {
   local git_st=""

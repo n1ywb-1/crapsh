@@ -47,6 +47,10 @@ def load_config() -> Node:
             "",
         ).strip(),
         "next_actions": os.environ.get("CRAPSH_PLAN_MODEL", "").strip(),
+        "script_translation": os.environ.get(
+            "CRAPSH_PLAN_MODEL",
+            "",
+        ).strip(),
         "log_summary": os.environ.get("CRAPSH_SUMMARIZE_MODEL", "").strip(),
         "shell_question": os.environ.get("CRAPSH_ASK_MODEL", "").strip(),
     }
@@ -733,6 +737,36 @@ def clean_ask_actions(parsed: object) -> list[dict[str, str]]:
     return unique
 
 
+def translate_plan_line(node: Node, natural_line: str, cwd: str) -> str:
+    """Translate one natural-language plan line into a shell command."""
+    system = (
+        "You are a shell line translator. Convert one natural-language plan "
+        "line into exactly one safe, correct Unix shell command. Output ONLY "
+        "the command, without fences or explanation. Preserve the user's "
+        "intent and use the supplied current directory."
+    )
+    prompt = f"cwd: {cwd}\nnatural_line: {natural_line}"
+    raw, _ = generate_local(
+        node,
+        prompt,
+        system,
+        task="script_translation",
+        routing_context={
+            "cwd": cwd,
+            "natural_line": natural_line,
+        },
+    )
+    lines = [
+        line.strip()
+        for line in raw.splitlines()
+        if line.strip() and not line.strip().startswith("```")
+    ]
+    command = lines[0] if lines else ""
+    if not command:
+        raise RuntimeError("Translator returned an empty command")
+    return command
+
+
 def cmd_ask(node: Node, args: argparse.Namespace) -> int:
     """Answer one shell-context question and return optional menu actions."""
     digest = ""
@@ -813,6 +847,43 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
             }
         )
     )
+    return 0
+
+
+def cmd_plan_editor(node: Node, args: argparse.Namespace) -> int:
+    """Open Neovim for the natural-language shell plan editor."""
+    import planui
+
+    cwd = pathlib.Path(args.cwd).resolve()
+    state_dir = STATE_DIR / "plans"
+    shell = pathlib.Path(os.environ.get("SHELL", "/usr/bin/zsh"))
+    initial = args.initial.splitlines()
+    if not initial:
+        initial = [""]
+    try:
+        return planui.run_editor(
+            cwd=cwd,
+            state_dir=state_dir,
+            shell=shell,
+            initial=initial,
+        )
+    except (OSError, RuntimeError) as error:
+        print(f"[crapsh] Plan editor unavailable: {error}", file=sys.stderr)
+        return 1
+
+
+def cmd_translate_plan_line(node: Node, args: argparse.Namespace) -> int:
+    """Print one shell command translated by the plan-line worker."""
+    try:
+        command = translate_plan_line(
+            node,
+            args.natural_line,
+            args.cwd,
+        )
+    except RuntimeError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    print(command)
     return 0
 
 
@@ -983,6 +1054,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ask.add_argument("--git-status", default="")
     p_ask.add_argument("--history", default="")
     p_ask.add_argument("--output-tail", default="")
+    p_plan_edit = sub.add_parser("planedit")
+    p_plan_edit.add_argument("--cwd", default=".")
+    p_plan_edit.add_argument("--initial", default="")
+    p_plan_line = sub.add_parser("planline")
+    p_plan_line.add_argument("--cwd", default=".")
+    p_plan_line.add_argument("--natural-line", required=True)
     sub.choices["tui"].add_argument(
         "--force-tui",
         action="store_true",
@@ -1005,6 +1082,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_summarize(node, args)
     if args.subcmd == "ask":
         return cmd_ask(node, args)
+    if args.subcmd == "planedit":
+        return cmd_plan_editor(node, args)
+    if args.subcmd == "planline":
+        return cmd_translate_plan_line(node, args)
     if args.subcmd == "plan":
         return cmd_plan(node, args)
     if args.subcmd == "tui":

@@ -22,6 +22,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 import crapsh
+import planui
 import start_crapsh
 
 
@@ -111,6 +112,8 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
                 content = json.dumps(
                     {"actions": [{"label": "Run tests", "cmd": "pytest -q"}]}
                 )
+            elif "shell line translator" in str(system).lower():
+                content = "```zsh\nls -la\n```"
             elif "shell question" in str(system).lower():
                 content = json.dumps(
                     {
@@ -202,6 +205,7 @@ class TestCrapshUnit(unittest.TestCase):
                 "CRAPSH_MODEL": "qwen4-swift-iq4-xs",
                 "CRAPSH_API_MODE": "openai",
                 "CRAPSH_COMPLETION_MODEL": "qwen-coder",
+                "CRAPSH_PLAN_MODEL": "qwen-plan",
                 "CRAPSH_ASK_MODEL": "qwen-ask",
             },
             clear=False,
@@ -216,6 +220,10 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(
             endpoint.feature_models["shell_question"],
             "qwen-ask",
+        )
+        self.assertEqual(
+            endpoint.feature_models["script_translation"],
+            "qwen-plan",
         )
 
     def test_load_config_defaults_to_300_seconds(self) -> None:
@@ -571,10 +579,127 @@ class TestCrapshUnit(unittest.TestCase):
             ],
         )
 
+    def test_plan_session_creates_owner_only_buffers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = pathlib.Path(tmp)
+            session_dir, files = planui.create_session(
+                state_dir,
+                ["list files", "show git status"],
+            )
+            try:
+                self.assertEqual(
+                    files.natural.read_text(encoding="utf-8"),
+                    "list files\nshow git status\n",
+                )
+                self.assertIn("Translated commands", files.command.read_text(
+                    encoding="utf-8"
+                ))
+                self.assertEqual(session_dir.parent, state_dir)
+                self.assertEqual(
+                    files.natural.stat().st_mode & 0o777,
+                    0o600,
+                )
+            finally:
+                shutil.rmtree(session_dir)
+
+    def test_plan_nvim_script_queues_changes_and_has_controls(self) -> None:
+        script = pathlib.Path(__file__).with_name(
+            "plan_nvim.lua"
+        ).read_text(encoding="utf-8")
+        self.assertIn("TextChanged", script)
+        self.assertIn("vim.fn.jobstart", script)
+        self.assertIn('"planline"', script)
+        self.assertIn("table.remove(queue, 1)", script)
+        self.assertIn("revisions[task.index] == task.revision", script)
+        self.assertIn("spinner", script)
+        self.assertIn('"<C-s>"', script)
+        self.assertIn('"<F2>"', script)
+        self.assertIn("vim.fn.confirm", script)
+        self.assertIn("all_translated", script)
+        self.assertIn("#!/usr/bin/env zsh", script)
+        self.assertIn("job <= 0", script)
+        self.assertIn("for index, text in ipairs(previous)", script)
+
+    def test_plan_nvim_script_loads_headless(self) -> None:
+        nvim = shutil.which("nvim")
+        if nvim is None:
+            self.skipTest("Neovim is unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = pathlib.Path(tmp)
+            _, files = planui.create_session(state_dir, ["list files"])
+            fake_client = state_dir / "fake_plan_client.py"
+            fake_client.write_text(
+                'print("ls -la")\n',
+                encoding="utf-8",
+            )
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "CRAPSH_PLAN_NATURAL": str(files.natural),
+                    "CRAPSH_PLAN_COMMAND": str(files.command),
+                    "CRAPSH_PLAN_ACTION": str(files.action),
+                    "CRAPSH_PLAN_CWD": "/tmp",
+                    "CRAPSH_PLAN_PYTHON": sys.executable,
+                    "CRAPSH_PLAN_CLIENT": str(fake_client),
+                    "CRAPSH_PLAN_HEADLESS_TEST": "1",
+                }
+            )
+            proc = subprocess.run(
+                [
+                    nvim,
+                    "--headless",
+                    "-u",
+                    str(pathlib.Path.home() / ".config/nvim/init.lua"),
+                    "-S",
+                    str(
+                        pathlib.Path(__file__).with_name("plan_nvim.lua")
+                    ),
+                ],
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                files.command.read_text(encoding="utf-8").strip(),
+                "ls -la",
+            )
+
+    def test_local_plan_line_translation(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq3-s",
+                5.0,
+                "openai",
+            )
+            args = argparse.Namespace(
+                cwd="/tmp",
+                natural_line="list files in this directory",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = crapsh.cmd_translate_plan_line(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0)
+        self.assertEqual(buf.getvalue().strip(), "ls -la")
+        routing = MockOllamaHandler.last_payload["routing_hints"]
+        self.assertEqual(routing["feature"], "script_translation")
+        self.assertEqual(
+            routing["context"]["natural_line"],
+            "list files in this directory",
+        )
+
     def test_no_cluster_env_in_launcher(self) -> None:
         env = start_crapsh.build_environment({})
         self.assertEqual(env["CRAPSH_URL"], "http://127.0.0.1:8080")
         self.assertEqual(env["CRAPSH_MODEL"], "qwen4-swift-iq4-xs")
+        self.assertEqual(env["CRAPSH_ASK_MODEL"], "")
         self.assertNotIn("CRAPSH_T1_URL", env)
         self.assertNotIn("CRAPSH_T2_URL", env)
         self.assertNotIn("CRAPSH_T3A_URL", env)
@@ -740,6 +865,30 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("LAST=git status", proc.stdout)
         self.assertIn("QUEUED=git status", proc.stdout)
+
+    def test_zsh_plan_alias_launches_editor(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            fake_client.write_text(
+                'import sys; print(" ".join(sys.argv[1:]))\n',
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                'plan "list files"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+                cwd=tmp,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("planedit", proc.stdout)
+        self.assertIn("--initial list files", proc.stdout)
+        self.assertIn(f"--cwd {tmp}", proc.stdout)
 
     def test_zsh_inference_can_be_cancelled_explicitly(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

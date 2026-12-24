@@ -1,0 +1,266 @@
+local natural_path = assert(vim.env.CRAPSH_PLAN_NATURAL)
+local command_path = assert(vim.env.CRAPSH_PLAN_COMMAND)
+local action_path = assert(vim.env.CRAPSH_PLAN_ACTION)
+local plan_cwd = assert(vim.env.CRAPSH_PLAN_CWD)
+local plan_python = assert(vim.env.CRAPSH_PLAN_PYTHON)
+local plan_client = assert(vim.env.CRAPSH_PLAN_CLIENT)
+
+local function edit_path(path)
+  vim.cmd("edit " .. vim.fn.fnameescape(path))
+  return vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win()
+end
+
+local natural_buf, natural_win = edit_path(natural_path)
+vim.bo[natural_buf].filetype = "text"
+vim.wo[natural_win].number = true
+vim.wo[natural_win].winbar = " Natural-language plan "
+
+vim.cmd("vsplit")
+local command_buf, command_win = edit_path(command_path)
+vim.bo[command_buf].filetype = "zsh"
+vim.wo[command_win].number = true
+vim.wo[command_win].winbar = " Shell translation "
+vim.bo[command_buf].modifiable = false
+
+vim.api.nvim_set_current_win(natural_win)
+
+local previous = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
+local revisions = {}
+local translated = {}
+local queue = {}
+local active = false
+local frame = 1
+local spinner = { "-", "\\", "|", "/" }
+local debounce = nil
+
+local function command_lines()
+  local lines = vim.api.nvim_buf_get_lines(command_buf, 0, -1, false)
+  if #lines == 1 and lines[1]:match("^# Translated") then
+    lines = {}
+  end
+  return lines
+end
+
+local function set_command(index, command)
+  local lines = command_lines()
+  while #lines < index do
+    table.insert(lines, "")
+  end
+  lines[index] = command
+  vim.bo[command_buf].modifiable = true
+  vim.api.nvim_buf_set_lines(command_buf, 0, -1, false, lines)
+  vim.bo[command_buf].modifiable = false
+  vim.api.nvim_buf_call(command_buf, function()
+    vim.cmd("silent! write")
+  end)
+end
+
+local function update_status()
+  local current = "Shell translation "
+  if active or #queue > 0 then
+    current = current
+      .. spinner[frame]
+      .. " translating "
+      .. (active and 1 or 0)
+      .. ", queued "
+      .. #queue
+  else
+    current = current .. "ready"
+  end
+  vim.wo[command_win].winbar = " " .. current .. " "
+  frame = (frame % #spinner) + 1
+end
+
+local process_next
+process_next = function()
+  if active or #queue == 0 then
+    update_status()
+    return
+  end
+
+  local task = table.remove(queue, 1)
+  active = true
+  update_status()
+  local stdout = {}
+  local stderr = {}
+  local job = vim.fn.jobstart({
+    plan_python,
+    plan_client,
+    "planline",
+    "--cwd",
+    plan_cwd,
+    "--natural-line",
+    task.text,
+  }, {
+    stdout_buffered = true,
+    stderr_buffered = true,
+    on_stdout = function(_, data)
+      stdout = data or {}
+    end,
+    on_stderr = function(_, data)
+      stderr = data or {}
+    end,
+    on_exit = function(_, code)
+      active = false
+      local current = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
+      if
+        revisions[task.index] == task.revision
+        and current[task.index] == task.text
+      then
+        local command = stdout[1] or ""
+        if code ~= 0 then
+          command = "# translation failed: "
+            .. table.concat(stderr, " "):gsub("%s+", " ")
+          translated[task.index] = false
+        else
+          translated[task.index] = command ~= ""
+        end
+        set_command(task.index, command)
+      end
+      process_next()
+    end,
+  })
+  if job <= 0 then
+    active = false
+    translated[task.index] = false
+    set_command(task.index, "# translation failed to start")
+    vim.notify("Could not start crapsh planline.", vim.log.levels.ERROR)
+    process_next()
+  end
+end
+
+local function enqueue(index, text)
+  if text:match("^%s*$") then
+    translated[index] = true
+    set_command(index, "")
+    return
+  end
+  translated[index] = false
+  revisions[index] = (revisions[index] or 0) + 1
+  table.insert(queue, {
+    index = index,
+    revision = revisions[index],
+    text = text,
+  })
+  process_next()
+  update_status()
+end
+
+local function collect_changes()
+  local current = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
+  local count = math.max(#previous, #current)
+  for index = 1, count do
+    if current[index] ~= previous[index] then
+      enqueue(index, current[index] or "")
+    end
+  end
+  previous = current
+end
+
+vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
+  buffer = natural_buf,
+  callback = function()
+    if debounce then
+      debounce:stop()
+      debounce:close()
+    end
+    debounce = vim.uv.new_timer()
+    debounce:start(300, 0, vim.schedule_wrap(function()
+      collect_changes()
+      debounce = nil
+    end))
+  end,
+})
+
+local spinner_timer = vim.uv.new_timer()
+spinner_timer:start(80, 80, vim.schedule_wrap(update_status))
+
+local function pending_work()
+  return active or #queue > 0
+end
+
+local function all_translated()
+  local current = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
+  for index, text in ipairs(current) do
+    if not text:match("^%s*$") and translated[index] ~= true then
+      return false
+    end
+  end
+  return true
+end
+
+local function save_translated()
+  if pending_work() then
+    vim.notify("Wait for command translations to finish.", vim.log.levels.WARN)
+    return
+  end
+  if not all_translated() then
+    vim.notify("Fix failed or stale translations before saving.", vim.log.levels.WARN)
+    return
+  end
+  vim.ui.input({ prompt = "Save translated script to: " }, function(path)
+    if not path or path == "" then
+      return
+    end
+    local target = vim.fn.expand(path)
+    local contents = { "#!/usr/bin/env zsh" }
+    vim.list_extend(contents, command_lines())
+    vim.fn.writefile(contents, target)
+    vim.uv.fs_chmod(target, 448)
+    vim.notify("Saved " .. target)
+  end)
+end
+
+local function run_translated()
+  if pending_work() then
+    vim.notify("Wait for command translations to finish.", vim.log.levels.WARN)
+    return
+  end
+  if not all_translated() then
+    vim.notify("Fix failed or stale translations before running.", vim.log.levels.WARN)
+    return
+  end
+  local choice = vim.fn.confirm(
+    "Run the translated script exactly as shown?",
+    "&Run\n&Cancel",
+    2
+  )
+  if choice ~= 1 then
+    return
+  end
+  vim.fn.writefile({ "run" }, action_path)
+  vim.cmd("wall")
+  vim.cmd("qa")
+end
+
+vim.keymap.set({ "n", "i" }, "<C-s>", save_translated, {
+  buffer = natural_buf,
+  desc = "Save translated shell script",
+})
+vim.keymap.set({ "n", "i" }, "<F2>", run_translated, {
+  buffer = natural_buf,
+  desc = "Approve and run translated shell script",
+})
+vim.keymap.set("n", "<leader>pc", "<cmd>qa!<cr>", {
+  buffer = natural_buf,
+  desc = "Cancel crapsh plan",
+})
+
+if vim.env.CRAPSH_PLAN_HEADLESS_TEST == "1" then
+  local quit_timer = vim.uv.new_timer()
+  quit_timer:start(50, 50, vim.schedule_wrap(function()
+    if not pending_work() and all_translated() then
+      quit_timer:stop()
+      quit_timer:close()
+      spinner_timer:stop()
+      spinner_timer:close()
+      vim.cmd("qa!")
+    end
+  end))
+end
+
+for index, text in ipairs(previous) do
+  enqueue(index, text)
+end
+
+update_status()

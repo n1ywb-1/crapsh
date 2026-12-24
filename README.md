@@ -125,6 +125,37 @@ selected command into the next prompt without executing it.
 Use `CRAPSH_ASK_MODEL` or `ask_model` in `start_crapsh.ini` to override the
 model for this feature.
 
+### `plan`
+
+Open a Neovim natural-language shell-script editor:
+
+```sh
+plan
+plan "list large files"
+```
+
+Type one natural-language step per line. Press Enter to queue that line and
+continue writing the next step immediately. If a line is edited, the new
+revision is queued automatically after a short pause. Translations run in
+order through Neovim background jobs, with a spinner and queue count in the
+right-window title, while natural-language text remains editable on the left
+and shell commands appear on the right. The existing Neovim CodeCompanion and
+local-AI configuration remains available for edits.
+
+Stale translations are ignored when a line changes again. No command is
+executed while translating or editing.
+
+- `Ctrl+S`: save the translated script to a path
+- `F2`: review and approve execution
+- `:qa` or `<leader>pc`: cancel
+
+All normal Neovim navigation, edits, and configured AI features remain
+available.
+
+Saved scripts and approved temporary runs use Zsh. An `F2` run requires
+explicit confirmation. Run/save are blocked until every nonblank line has a
+current successful translation.
+
 ### Automatic failed-command suggestions
 
 Commands that are not denylisted capture stdout/stderr. When a command fails,
@@ -264,7 +295,7 @@ crapsh's shell interface.
 ```sh
 cd /home/jeff/crapsh
 python3 -m unittest -v test_crapsh.py
-python3 -m mypy --strict crapsh.py start_crapsh.py test_crapsh.py
+python3 -m mypy --strict crapsh.py planui.py start_crapsh.py test_crapsh.py
 ```
 
 ## License
