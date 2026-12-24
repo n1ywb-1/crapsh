@@ -1040,28 +1040,24 @@ _crapsh_context_precmd() {
     base_prompt=$_CRAPSH_PROMPT_BASE
   fi
   _CRAPSH_PROMPT_BASE="$base_prompt"
-  if [[ "$base_prompt" != *' %# '* ]]; then
-    local padding=$(( COLUMNS - ${#gauge} ))
-    (( padding < 0 )) && padding=0
-    RPROMPT=$_CRAPSH_RPROMPT
-    printf "%*s" "$padding" ""
-    print -P -- "%F{cyan}${gauge}%f"
+  if [[ "$base_prompt" != *%#* ]]; then
+    RPROMPT="${_CRAPSH_RPROMPT} %F{cyan}${gauge}%f"
     _crapsh_context_refresh
     return 0
   fi
-  local header="${base_prompt%%' %# '*}"
-  local input_suffix="${base_prompt#*' %# '}"
+  local header="${base_prompt%%'%#'*}"
+  local input_suffix="${base_prompt#*'%#'}"
+  header="${header% }"
   header="${header//$'\n'/ }"
   local expanded="${(%)header}"
   local plain="${expanded//$'\033'\[[0-9;]##m/}"
-  plain="${plain//$'\n'/ }"
   local padding=$(( COLUMNS - ${#plain} - ${#gauge} ))
   (( padding < 0 )) && padding=0
   _CRAPSH_GAUGE_PADDING=$padding
   local spaces
   printf -v spaces "%*s" "$padding" ""
 
-  PROMPT="${header}${spaces}%F{cyan}${gauge}%f"$'\n'"%# ${input_suffix}"
+  PROMPT="${header}${spaces}%F{cyan}${gauge}%f"$'\n'"%#${input_suffix}"
   _CRAPSH_PROMPT_RENDERED="$PROMPT"
   RPROMPT=$_CRAPSH_RPROMPT
   _crapsh_context_refresh

@@ -3503,7 +3503,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.stdout.count("$'\\n'"), 1)
         self.assertIn("$'\\n'%\\#\\ ", proc.stdout)
 
-    def test_zsh_context_gauge_preserves_adam1_banner(self) -> None:
+    def test_zsh_context_gauge_preserves_adam1_banner_through_precmd(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         with tempfile.TemporaryDirectory() as tmp:
             cache = pathlib.Path(tmp) / "context.cache"
@@ -3512,16 +3512,15 @@ class TestCrapshUnit(unittest.TestCase):
                 "autoload -Uz promptinit\n"
                 "promptinit\n"
                 "prompt adam1\n"
-                "COLUMNS=80\n"
+                "COLUMNS=120\n"
                 f'source "{zsh_file}"\n'
                 '_crapsh_context_refresh() { :; }\n'
                 f'CRAPSH_STATE_DIR="{tmp}"\n'
                 f'_CRAPSH_CONTEXT_CACHE="{cache}"\n'
-                "prompt_adam1_precmd\n"
-                "BASE=$PROMPT\n"
-                "_crapsh_context_precmd\n"
-                'print -P -- "BASE=$BASE"\n'
-                'print -P -- "AFTER=$PROMPT"\n'
+                'for hook in "${precmd_functions[@]}"; do "$hook"; done\n'
+                'printf "PROMPT1=%q\\n" "$PROMPT"\n'
+                'for hook in "${precmd_functions[@]}"; do "$hook"; done\n'
+                'printf "PROMPT2=%q\\n" "$PROMPT"\n'
             )
             proc = subprocess.run(
                 ["zsh", "-f", "-c", code],
@@ -3529,10 +3528,39 @@ class TestCrapshUnit(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("BASE=", proc.stdout)
-        self.assertIn("AFTER=", proc.stdout)
-        self.assertIn("@", proc.stdout)
+        self.assertTrue(proc.stdout.startswith("PROMPT1="), proc.stdout)
+        self.assertIn("PROMPT2=", proc.stdout)
+        self.assertEqual(proc.stdout.count("PROMPT"), 2)
+        self.assertEqual(proc.stdout.count("ctx=256/32768"), 2)
+        self.assertEqual(proc.stdout.count("$'\\n'"), 2)
+        self.assertNotIn("%F{cyan}ctx=256/32768%f\n", proc.stdout)
+        self.assertIn("%n@%m", proc.stdout)
+
+    def test_zsh_context_gauge_never_prints_standalone_gauge(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = pathlib.Path(tmp) / "context.cache"
+            cache.write_text("ctx=256/32768\n", encoding="utf-8")
+            code = (
+                "PROMPT='%K{blue}jeff@host%k%#'\n"
+                "COLUMNS=80\n"
+                f'source "{zsh_file}"\n'
+                '_crapsh_context_refresh() { :; }\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                f'_CRAPSH_CONTEXT_CACHE="{cache}"\n'
+                "_crapsh_context_precmd\n"
+                'printf "PROMPT=%q\\n" "$PROMPT"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("PROMPT="), proc.stdout)
+        self.assertNotIn("\nctx=", proc.stdout)
         self.assertIn("ctx=256/32768", proc.stdout)
+        self.assertEqual(proc.stdout.count("$'\\n'"), 1)
 
     def test_zsh_captures_combined_output(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
