@@ -1141,6 +1141,8 @@ class TestCrapshUnit(unittest.TestCase):
         )
         self.assertIn("active_request: show staged files", prompt)
         self.assertIn("active request is primary", system.lower())
+        self.assertIn("do not turn ignore", system.lower())
+        self.assertIn("one to three", system.lower())
 
     def test_local_ask_returns_answer_and_command_choices(self) -> None:
         server, url = start_mock_server()
@@ -2707,7 +2709,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_CONTEXT_GAUGE"], "1")
         self.assertEqual(env["CRAPSH_CONTEXT_TIMEOUT"], "0.3")
         self.assertEqual(env["CRAPSH_CONTEXT_MAX"], "32768")
-        self.assertEqual(env["CRAPSH_MENU_MAX_TOKENS"], "128")
+        self.assertEqual(env["CRAPSH_MENU_MAX_TOKENS"], "192")
 
     def test_launcher_uses_global_zsh_terminal_initialization(self) -> None:
         completed: subprocess.CompletedProcess[list[str]] = (
@@ -2874,6 +2876,39 @@ class TestCrapshUnit(unittest.TestCase):
                 marker.read_text(encoding="utf-8"),
                 "show staged files",
             )
+
+    def test_zsh_planner_reports_failure_without_raw_json(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            fake_client.write_text(
+                (
+                    'import json\n'
+                    'print(json.dumps({"node": "none", "actions": [], '
+                    '"reason": "Planner response truncated"}))\n'
+                    'raise SystemExit(1)\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                'zle() { :; }\n'
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'BUFFER="ignore pyc files"\n'
+                '_crapsh_tui_widget\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(
+                "[crapsh] Planner response truncated",
+                proc.stderr,
+            )
+            self.assertNotIn('{"node": "none"', proc.stderr)
 
     def test_zsh_ask_alias_presents_choices_without_executing(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

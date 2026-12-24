@@ -43,7 +43,7 @@ QA_FILE_CONTEXT_MAX_CHARS = 30000
 QA_PIPED_CONTEXT_MAX_CHARS = 24000
 QA_MAX_FILES = 20
 MENU_CANDIDATE_LIMIT = 4
-MENU_DEFAULT_MAX_TOKENS = 128
+MENU_DEFAULT_MAX_TOKENS = 192
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3104,8 +3104,12 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
     if request:
         system += (
             " The active request is primary: translate that concise command "
-            "intent into one or more directly useful shell commands. Use the "
-            "history and output only as supporting context."
+            "intent into one to three directly useful shell commands. Use the "
+            "history and output only as supporting context. Do not turn "
+            "ignore, list, show, inspect, or status requests into deletion "
+            "commands; prefer safe configuration or read-only commands. "
+            "Resolve ambiguous scope to the current repository/cwd and never "
+            "choose global or system-wide options unless explicitly requested."
         )
     history = str(getattr(args, "history", "")).strip() or "(none)"
     output_tail = str(getattr(args, "output_tail", "")).strip() or "(none)"

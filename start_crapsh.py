@@ -52,7 +52,7 @@ BUILT_IN = {
     "context_gauge": "true",
     "context_timeout": "0.3",
     "context_max": "32768",
-    "menu_max_tokens": "128",
+    "menu_max_tokens": "192",
 }
 
 ALLOWED_OPTIONS = frozenset(BUILT_IN)

@@ -438,7 +438,8 @@ _crapsh_run_spinner() {
   _CRAPSH_SPINNER_PID=""
   _crapsh_spinner_stop
   [[ -n "${WIDGET:-}" ]] || printf '\r\033[2K' >&2
-  if (( rc != 0 && rc != 130 && rc != 143 )); then
+  if (( rc != 0 && rc != 130 && rc != 143 )) \
+    && [[ "${_CRAPSH_SPINNER_QUIET_ERROR:-0}" != 1 ]]; then
     cat -- "$output_file" >&2
   fi
   return $rc
@@ -943,6 +944,7 @@ _crapsh_tui_widget() {
     output_tail="$(tail -n 40 "$_CRAPSH_OUTPUT_FILE" 2>/dev/null)"
   fi
   local tui_output="${CRAPSH_STATE_DIR}/tui.$$.out"
+  _CRAPSH_SPINNER_QUIET_ERROR=1
   _crapsh_run_spinner "$tui_output" "crapsh: planning" \
     python3 "$CRAPSH_PY" plan \
     --cwd "$PWD" \
@@ -953,9 +955,16 @@ _crapsh_tui_widget() {
     --history "$history_text" \
     --output-tail "$output_tail"
   local spinner_rc=$?
+  unset _CRAPSH_SPINNER_QUIET_ERROR
   local plan_json=""
   if (( spinner_rc == 0 )); then
     plan_json="$(cat -- "$tui_output" 2>/dev/null)"
+  elif (( spinner_rc != 130 && spinner_rc != 143 )); then
+    local planner_reason
+    planner_reason="$(python3 -c \
+      'import json,sys; print(json.load(sys.stdin).get("reason", ""))' \
+      < "$tui_output" 2>/dev/null)"
+    print -u2 "[crapsh] ${planner_reason:-Planning failed}"
   fi
   rm -f -- "$tui_output"
   if [[ -n "$plan_json" ]]; then

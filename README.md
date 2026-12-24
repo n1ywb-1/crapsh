@@ -87,13 +87,13 @@ export CRAPSH_ASK_MODEL=qwen-ask
 export CRAPSH_GEN_MODEL=qwen-gen
 export CRAPSH_SYSTEM1_URL=http://127.0.0.1:8083
 export CRAPSH_SYSTEM1_MODEL=julia1
-export CRAPSH_MENU_MAX_TOKENS=128
+export CRAPSH_MENU_MAX_TOKENS=192
 ```
 
 `CRAPSH_MENU_MAX_TOKENS` bounds next-action and ask-menu generation. It must
-be an integer from 16 through 512. The default is 128. Live 35B Lemur tests
-showed 48/64/80-token bounds could truncate menu JSON; 96 produced a complete
-plan menu, while the richer ask menu required 128.
+be an integer from 16 through 512. The default is 192. Live 35B Lemur tests
+showed lower token bounds could truncate menu JSON; the richer ask and typed
+command-intent paths use 192 for headroom.
 
 Set `CRAPSH_SUMMARIZE_MODEL` or another feature override only to an exact
 lifecycle alias that is already loaded and verified. Aion is a separate
