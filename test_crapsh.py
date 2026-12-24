@@ -617,7 +617,9 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("_crapsh_cancel_inference", source_text)
         self.assertIn("kill -INT", source_text)
         self.assertIn("kill -TERM", source_text)
-        self.assertIn("TRAPINT", source_text)
+        self.assertNotIn("TRAPINT()", source_text)
+        self.assertIn("localtraps", source_text)
+        self.assertIn("trap '_crapsh_cancel_inference' INT", source_text)
         self.assertIn("_crapsh_interrupt_widget", source_text)
 
     def test_zsh_idle_plan_and_sf_modes_are_opt_in(self) -> None:
@@ -639,13 +641,15 @@ class TestCrapshUnit(unittest.TestCase):
                 "theme_precmd() { PROMPT='user cwd\n% '; }\n"
                 "precmd_functions=(theme_precmd)\n"
                 "PROMPT='initial prompt'\n"
+                "COLUMNS=40\n"
                 "RPROMPT='existing'\n"
                 f'source "{zsh_file}"\n'
                 '_crapsh_context_refresh() { :; }\n'
                 f'CRAPSH_STATE_DIR="{tmp}"\n'
                 f'_CRAPSH_CONTEXT_CACHE="{cache}"\n'
                 'for hook in "${precmd_functions[@]}"; do "$hook"; done\n'
-                'printf "PROMPT=%q\\nRPROMPT=%q\\n" "$PROMPT" "$RPROMPT"\n'
+                'printf "PROMPT=%q\\nRPROMPT=%q\\nPADDING=%s\\n" '
+                '"$PROMPT" "$RPROMPT" "$_CRAPSH_GAUGE_PADDING"\n'
             )
             proc = subprocess.run(
                 ["zsh", "-f", "-c", code],
@@ -653,14 +657,10 @@ class TestCrapshUnit(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("999C", proc.stdout)
-        self.assertIn("[13D", proc.stdout)
-        self.assertIn("ctx=256/32768", proc.stdout)
-        self.assertIn("[0G", proc.stdout)
-        self.assertLess(
-            proc.stdout.index("ctx=256/32768"),
-            proc.stdout.index("$'\\n'"),
-        )
+        self.assertIn("%F\\{cyan\\}ctx=256/32768%f$'\\n'%\\ ", proc.stdout)
+        self.assertIn("PADDING=19", proc.stdout)
+        self.assertNotIn("999C", proc.stdout)
+        self.assertNotIn("[1A", proc.stdout)
         self.assertIn("RPROMPT=existing", proc.stdout)
 
     def test_zsh_captures_combined_output(self) -> None:

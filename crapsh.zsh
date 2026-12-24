@@ -256,7 +256,8 @@ _crapsh_cancel_inference() {
 }
 
 _crapsh_run_spinner() {
-  setopt localoptions no_monitor
+  setopt localoptions no_monitor localtraps
+  trap '_crapsh_cancel_inference' INT
   local output_file="$1"
   local label="$2"
   shift 2
@@ -283,11 +284,6 @@ _crapsh_run_spinner() {
     cat -- "$output_file" >&2
   fi
   return $rc
-}
-
-TRAPINT() {
-  _crapsh_cancel_inference
-  return 130
 }
 
 _crapsh_interrupt_widget() {
@@ -389,6 +385,7 @@ typeset -g _CRAPSH_PROMPT_BASE="${PROMPT:-}"
 typeset -g _CRAPSH_PROMPT_RENDERED=""
 typeset -g _CRAPSH_RPROMPT="${RPROMPT:-}"
 typeset -g _CRAPSH_CONTEXT_CACHE="${CRAPSH_STATE_DIR}/context.cache"
+typeset -g _CRAPSH_GAUGE_PADDING=1
 
 _crapsh_context_refresh() {
   case "${CRAPSH_CONTEXT_GAUGE:-1}" in
@@ -424,21 +421,23 @@ _crapsh_context_precmd() {
   if [[ -s "$_CRAPSH_CONTEXT_CACHE" ]]; then
     gauge="$(tail -n 1 "$_CRAPSH_CONTEXT_CACHE" 2>/dev/null)"
   fi
+
   local base_prompt="$PROMPT"
   if [[ "$PROMPT" == "$_CRAPSH_PROMPT_RENDERED" ]]; then
     base_prompt=$_CRAPSH_PROMPT_BASE
   fi
   _CRAPSH_PROMPT_BASE="$base_prompt"
-
   local first_line="${base_prompt%%$'\n'*}"
   local remainder="${base_prompt#"$first_line"}"
-  local move_right=$'\033[999C\033['"${#gauge}"$'D'
-  local carriage_return=$'\033[0G'
-  if [[ -n "$base_prompt" ]]; then
-    PROMPT="${first_line}%{${move_right}%}%F{cyan}${gauge}%f%{${carriage_return}%}${remainder}"
-  else
-    PROMPT="%F{cyan}${gauge}%f "
-  fi
+  local expanded="${(%)first_line}"
+  local plain="${expanded//$'\033'\[[0-9;]#m/}"
+  local padding=$(( COLUMNS - ${#plain} - ${#gauge} ))
+  (( padding < 1 )) && padding=1
+  _CRAPSH_GAUGE_PADDING=$padding
+  local spaces
+  printf -v spaces "%*s" "$padding" ""
+
+  PROMPT="${first_line}${spaces}%F{cyan}${gauge}%f${remainder}"
   _CRAPSH_PROMPT_RENDERED="$PROMPT"
   RPROMPT=$_CRAPSH_RPROMPT
   _crapsh_context_refresh
