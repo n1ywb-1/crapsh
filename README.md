@@ -208,9 +208,10 @@ ctx=512/32768
 ```
 
 The Zsh prompt can display this gauge by calling the subcommand on each prompt
-with a short timeout. For multiline prompts, the gauge is right-justified on
-the first prompt line, leaving the input line clear. An existing `RPROMPT`
-remains unchanged.
+with a short timeout. The Adam1 prompt is split into two lines: user,
+host, directory, and the right-justified gauge occupy the first line; the
+editable `%` prompt is on the second line. An existing `RPROMPT` remains
+unchanged.
 
 ## Future proxy routing metadata
 

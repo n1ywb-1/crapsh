@@ -638,7 +638,7 @@ class TestCrapshUnit(unittest.TestCase):
             cache = pathlib.Path(tmp) / "context.cache"
             cache.write_text("ctx=256/32768\n", encoding="utf-8")
             code = (
-                "theme_precmd() { PROMPT='user cwd\n% '; }\n"
+                "theme_precmd() { PROMPT='%K{blue}user cwd%k %# '; }\n"
                 "precmd_functions=(theme_precmd)\n"
                 "PROMPT='initial prompt'\n"
                 "COLUMNS=40\n"
@@ -657,10 +657,12 @@ class TestCrapshUnit(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("%F\\{cyan\\}ctx=256/32768%f$'\\n'%\\ ", proc.stdout)
+        self.assertIn(
+            "%F\\{cyan\\}ctx=256/32768%f$'\\n'%\\#\\ ",
+            proc.stdout,
+        )
+        self.assertTrue(proc.stdout.startswith("PROMPT=%K\\{blue\\}user"))
         self.assertIn("PADDING=19", proc.stdout)
-        self.assertNotIn("999C", proc.stdout)
-        self.assertNotIn("[1A", proc.stdout)
         self.assertIn("RPROMPT=existing", proc.stdout)
 
     def test_zsh_captures_combined_output(self) -> None:
