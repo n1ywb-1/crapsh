@@ -515,6 +515,7 @@ gen() {
     return 2
   }
 
+  local conversation_file="${CRAPSH_STATE_DIR}/gen.history.$$.json"
   local prompt="$*"
   local piped_context_file=""
   local -a stdin_args=()
@@ -528,12 +529,26 @@ gen() {
       piped_context_file=""
     fi
   fi
+  local git_st=""
+  git_st="$(git status -s 2>/dev/null | head -n 10)"
+  local history_text=""
+  history_text="$(fc -ln -10 2>/dev/null)"
+  local output_tail=""
+  if [[ -n "$_CRAPSH_PREVIOUS_OUTPUT_FILE" && -s "$_CRAPSH_PREVIOUS_OUTPUT_FILE" ]]; then
+    output_tail="$(tail -n 40 "$_CRAPSH_PREVIOUS_OUTPUT_FILE" 2>/dev/null)"
+  fi
 
   local gen_output="${CRAPSH_STATE_DIR}/gen.$$.out"
   _crapsh_run_spinner "$gen_output" "crapsh: generating" \
     python3 "$CRAPSH_PY" gen \
     --cwd "$PWD" \
     --prompt "$prompt" \
+    --conversation-file "$conversation_file" \
+    --last-cmd "$_CRAPSH_PREVIOUS_CMD" \
+    --exit-code "$_CRAPSH_PREVIOUS_EXIT" \
+    --git-status "$git_st" \
+    --history "$history_text" \
+    --output-tail "$output_tail" \
     "${stdin_args[@]}"
   local spinner_rc=$?
   if (( spinner_rc == 0 )) && [[ -s "$gen_output" ]]; then
@@ -550,6 +565,7 @@ maybe() {
     return 2
   }
 
+  local conversation_file="${CRAPSH_STATE_DIR}/maybe.history.$$.json"
   local question="$*"
   local piped_context_file=""
   local -a stdin_args=()
@@ -563,12 +579,26 @@ maybe() {
       piped_context_file=""
     fi
   fi
+  local git_st=""
+  git_st="$(git status -s 2>/dev/null | head -n 10)"
+  local history_text=""
+  history_text="$(fc -ln -10 2>/dev/null)"
+  local output_tail=""
+  if [[ -n "$_CRAPSH_PREVIOUS_OUTPUT_FILE" && -s "$_CRAPSH_PREVIOUS_OUTPUT_FILE" ]]; then
+    output_tail="$(tail -n 40 "$_CRAPSH_PREVIOUS_OUTPUT_FILE" 2>/dev/null)"
+  fi
 
   local maybe_output="${CRAPSH_STATE_DIR}/maybe.$$.out"
   _crapsh_run_spinner "$maybe_output" "crapsh: deciding" \
     python3 "$CRAPSH_PY" maybe \
     --cwd "$PWD" \
     --question "$question" \
+    --conversation-file "$conversation_file" \
+    --last-cmd "$_CRAPSH_PREVIOUS_CMD" \
+    --exit-code "$_CRAPSH_PREVIOUS_EXIT" \
+    --git-status "$git_st" \
+    --history "$history_text" \
+    --output-tail "$output_tail" \
     "${stdin_args[@]}"
   local spinner_rc=$?
   if (( spinner_rc == 0 )) && [[ -s "$maybe_output" ]]; then

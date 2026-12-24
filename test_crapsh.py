@@ -734,6 +734,13 @@ class TestCrapshUnit(unittest.TestCase):
             question="is this read-only?",
             cwd="/tmp/project",
             piped_context="alpha\nbeta\n",
+            recent_maybe="Q: is this destructive?\nA: yes=12% no=88%",
+            last_cmd="git status",
+            exit_code=0,
+            git_status="M crapsh.py",
+            history="git status\ngit diff",
+            output_tail="M crapsh.py",
+            last_digest="recent command digest",
             model="julia1",
         )
         self.assertEqual(
@@ -743,6 +750,14 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("alpha", payload["state"])
         self.assertIn("is this read-only?", payload["state"])
         self.assertIn("/tmp/project", payload["state"])
+        self.assertIn("recent_maybe:", payload["state"])
+        self.assertIn("is this destructive?", payload["state"])
+        self.assertIn("last_cmd: git status", payload["state"])
+        self.assertIn("exit_code: 0", payload["state"])
+        self.assertIn("git_status: M crapsh.py", payload["state"])
+        self.assertIn("history:\ngit status\ngit diff", payload["state"])
+        self.assertIn("last_output_tail:\nM crapsh.py", payload["state"])
+        self.assertIn("last_digest:\nrecent command digest", payload["state"])
         self.assertEqual(payload["model"], "julia1")
 
     def test_parse_maybe_probability_rejects_invalid_values(self) -> None:
@@ -767,6 +782,42 @@ class TestCrapshUnit(unittest.TestCase):
             with self.assertRaises(ValueError):
                 crapsh.parse_maybe_response(invalid)
 
+    def test_maybe_history_is_bounded_and_owner_private(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "maybe.history.json"
+            for index in range(6):
+                crapsh.save_maybe_turn(
+                    path,
+                    f"question {index}",
+                    f"yes={index}% no={100-index}%",
+                    f"context {index}",
+                )
+            history = crapsh.load_maybe_history(path)
+            formatted = crapsh.format_maybe_history(history)
+            mode = path.stat().st_mode & 0o777
+        self.assertEqual(len(history), crapsh.MAYBE_HISTORY_LIMIT)
+        self.assertIn("question 5", formatted)
+        self.assertIn("context 5", formatted)
+        self.assertEqual(mode, 0o600)
+
+    def test_gen_history_is_bounded_and_owner_private(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "gen.history.json"
+            for index in range(6):
+                crapsh.save_gen_turn(
+                    path,
+                    f"generate {index}",
+                    f"def function_{index}(): pass",
+                    f"context {index}",
+                )
+            history = crapsh.load_gen_history(path)
+            formatted = crapsh.format_gen_history(history)
+            mode = path.stat().st_mode & 0o777
+        self.assertEqual(len(history), crapsh.GEN_HISTORY_LIMIT)
+        self.assertIn("generate 5", formatted)
+        self.assertIn("context 5", formatted)
+        self.assertEqual(mode, 0o600)
+
     def test_local_maybe_returns_probability_without_actions(self) -> None:
         server, url = start_mock_server()
         try:
@@ -790,6 +841,12 @@ class TestCrapshUnit(unittest.TestCase):
                     cwd="/tmp/project",
                     question="is this safe?",
                     stdin_file=stdin_file,
+                    conversation_file=None,
+                    last_cmd="rg TODO src/",
+                    exit_code=0,
+                    git_status="M src/main.py",
+                    history="rg TODO src/\ngit status",
+                    output_tail="TODO: fix parser",
                 )
                 buf = io.StringIO()
                 with redirect_stdout(buf):
@@ -805,6 +862,14 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertNotIn("actions", buf.getvalue())
         payload = MockOllamaHandler.last_payload
         self.assertIn("This command only greps files.", payload["state"])
+        self.assertIn("last_cmd: rg TODO src/", payload["state"])
+        self.assertIn("exit_code: 0", payload["state"])
+        self.assertIn("git_status: M src/main.py", payload["state"])
+        self.assertIn("history:\nrg TODO src/\ngit status", payload["state"])
+        self.assertIn(
+            "last_output_tail:\nTODO: fix parser",
+            payload["state"],
+        )
         self.assertEqual(payload["model"], "julia1")
         self.assertEqual(
             payload["questions"]["answer"]["type"],
@@ -847,6 +912,11 @@ class TestCrapshUnit(unittest.TestCase):
                     cwd="/tmp/project",
                     prompt="implement the add function",
                     stdin_file=stdin_file,
+                    last_cmd="git status",
+                    exit_code=0,
+                    git_status="M src/main.py",
+                    history="git status\ngit diff",
+                    output_tail="M src/main.py",
                 )
                 buf = io.StringIO()
                 with redirect_stdout(buf):
@@ -875,6 +945,16 @@ class TestCrapshUnit(unittest.TestCase):
             if message["role"] == "system"
         )
         self.assertIn("Do not ask the user to execute or run", system)
+        user = next(
+            message["content"]
+            for message in MockOllamaHandler.last_payload["messages"]
+            if message["role"] == "user"
+        )
+        self.assertIn("last_cmd: git status", user)
+        self.assertIn("exit_code: 0", user)
+        self.assertIn("git_status: M src/main.py", user)
+        self.assertIn("history:\ngit status\ngit diff", user)
+        self.assertIn("last_output_tail:\nM src/main.py", user)
 
     def test_local_gen_can_return_clarifying_question(self) -> None:
         with mock.patch(
@@ -907,6 +987,19 @@ class TestCrapshUnit(unittest.TestCase):
 
     def test_gen_strips_outer_markdown_fence(self) -> None:
         raw = "```python\ndef add(a, b):\n    return a + b\n```"
+        self.assertEqual(
+            crapsh.strip_generated_code(raw),
+            "def add(a, b):\n    return a + b",
+        )
+
+    def test_gen_extracts_code_from_mixed_prose_and_fence(self) -> None:
+        raw = (
+            "Looking at the context, the existing API needs implementation:\n"
+            "```python\n"
+            "def add(a, b):\n"
+            "    return a + b\n"
+            "```\n"
+        )
         self.assertEqual(
             crapsh.strip_generated_code(raw),
             "def add(a, b):\n    return a + b",
@@ -1863,6 +1956,8 @@ class TestCrapshUnit(unittest.TestCase):
             fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
             piped_marker = pathlib.Path(tmp) / "piped.txt"
             args_marker = pathlib.Path(tmp) / "args.txt"
+            output_marker = pathlib.Path(tmp) / "last-output.txt"
+            output_marker.write_text("git status output tail\n")
             fake_client.write_text(
                 (
                     'import pathlib\n'
@@ -1879,6 +1974,9 @@ class TestCrapshUnit(unittest.TestCase):
                 f'source "{zsh_file}"\n'
                 f'CRAPSH_PY="{fake_client}"\n'
                 f'CRAPSH_STATE_DIR="{tmp}"\n'
+                f'_CRAPSH_PREVIOUS_OUTPUT_FILE="{output_marker}"\n'
+                '_CRAPSH_PREVIOUS_CMD="git status"\n'
+                '_CRAPSH_PREVIOUS_EXIT=1\n'
                 'printf "This command only greps files.\\n" '
                 '| maybe "is this read-only?"\n'
             )
@@ -1898,6 +1996,12 @@ class TestCrapshUnit(unittest.TestCase):
             "--question is this read-only?",
             arguments,
         )
+        self.assertIn("--last-cmd git status", arguments)
+        self.assertIn("--exit-code 1", arguments)
+        self.assertIn("--output-tail", arguments)
+        self.assertIn("git status output tail", arguments)
+        self.assertIn("--conversation-file", arguments)
+        self.assertIn("maybe.history.", arguments)
         self.assertEqual(piped, "This command only greps files.\n")
 
     def test_zsh_gen_alias_returns_code_and_forwards_piped_context(
@@ -1908,6 +2012,8 @@ class TestCrapshUnit(unittest.TestCase):
             fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
             piped_marker = pathlib.Path(tmp) / "piped.txt"
             args_marker = pathlib.Path(tmp) / "args.txt"
+            output_marker = pathlib.Path(tmp) / "last-output.txt"
+            output_marker.write_text("git status output tail\n")
             fake_client.write_text(
                 (
                     'import pathlib\n'
@@ -1924,6 +2030,9 @@ class TestCrapshUnit(unittest.TestCase):
                 f'source "{zsh_file}"\n'
                 f'CRAPSH_PY="{fake_client}"\n'
                 f'CRAPSH_STATE_DIR="{tmp}"\n'
+                f'_CRAPSH_PREVIOUS_OUTPUT_FILE="{output_marker}"\n'
+                '_CRAPSH_PREVIOUS_CMD="git status"\n'
+                '_CRAPSH_PREVIOUS_EXIT=1\n'
                 'printf "Existing API: def add(a, b): pass\\n" '
                 '| gen "implement the add function"\n'
             )
@@ -1940,6 +2049,10 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertNotIn("QUEUED=", proc.stdout)
         self.assertIn("gen --cwd", arguments)
         self.assertIn("--prompt implement the add function", arguments)
+        self.assertIn("--last-cmd git status", arguments)
+        self.assertIn("--exit-code 1", arguments)
+        self.assertIn("--output-tail", arguments)
+        self.assertIn("git status output tail", arguments)
         self.assertEqual(piped, "Existing API: def add(a, b): pass\n")
 
     def test_zsh_qa_alias_forwards_files_and_piped_context(self) -> None:

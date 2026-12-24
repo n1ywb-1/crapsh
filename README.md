@@ -220,6 +220,9 @@ cat existing.py | gen "implement the missing add function"
 Piped text is bounded and passed as additional context. `gen` prints only
 generated code or clarification text; it does not present a command menu,
 queue shell commands, or ask the user to run the generated code.
+It also receives the current shell session context: CWD, Git status, recent
+Zsh history, the last command and exit status, the last combined-output tail,
+and a bounded private transcript of recent `gen` turns in the Zsh process.
 
 The space after `|` is optional:
 
@@ -247,7 +250,10 @@ maybe: yes=82% no=18%
 ```
 
 `maybe` does not print or queue shell commands and does not execute anything.
-Piped context is bounded and sent as additional state.
+Piped context is bounded and sent as additional state. It also receives the
+current shell session context: CWD, Git status, recent Zsh history, the last
+command and exit status, the last combined-output tail, and the last few
+`maybe` turns stored privately for the Zsh process.
 
 The default endpoint is `http://127.0.0.1:8083`. Configure it with
 `CRAPSH_SYSTEM1_URL`, or set `system1_url` in `start_crapsh.ini`. A purpose-

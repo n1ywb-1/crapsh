@@ -30,6 +30,10 @@ LAST_DIGEST = STATE_DIR / "last.digest"
 ASK_HISTORY_LIMIT = 4
 ASK_HISTORY_MAX_CHARS = 8000
 ASK_PIPED_CONTEXT_MAX_CHARS = 24000
+MAYBE_HISTORY_LIMIT = 4
+MAYBE_HISTORY_MAX_CHARS = 4000
+GEN_HISTORY_LIMIT = 4
+GEN_HISTORY_MAX_CHARS = 8000
 QA_FILE_MAX_BYTES = 200000
 QA_FILE_CONTEXT_MAX_CHARS = 30000
 QA_PIPED_CONTEXT_MAX_CHARS = 24000
@@ -971,6 +975,170 @@ def format_ask_history(history: list[dict[str, str]]) -> str:
     return marker + text[-(ASK_HISTORY_MAX_CHARS - len(marker)) :]
 
 
+def load_maybe_history(path: pathlib.Path | None) -> list[dict[str, str]]:
+    """Read one validated per-Zsh maybe transcript."""
+    if path is None or not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8", errors="strict"))
+    if not isinstance(raw, list):
+        raise ValueError("Maybe history is not a JSON list")
+    history: list[dict[str, str]] = []
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("question"), str)
+            or not isinstance(item.get("answer"), str)
+        ):
+            raise ValueError("Maybe history contains an invalid turn")
+        piped_context = item.get("piped_context", "")
+        if not isinstance(piped_context, str):
+            raise ValueError(
+                "Maybe history contains an invalid piped context"
+            )
+        history.append(
+            {
+                "question": item["question"],
+                "answer": item["answer"],
+                "piped_context": piped_context,
+            }
+        )
+    return history[-MAYBE_HISTORY_LIMIT:]
+
+
+def format_maybe_history(history: list[dict[str, str]]) -> str:
+    """Format recent maybe turns within the model context cap."""
+    turns = [
+        (
+            f"Q: {turn['question']}\n"
+            f"A: {turn['answer']}"
+            + (
+                f"\nPiped context:\n{turn.get('piped_context', '')}"
+                if turn.get("piped_context", "")
+                else ""
+            )
+        )
+        for turn in history
+    ]
+    text = "\n\n".join(turns)
+    if len(text) <= MAYBE_HISTORY_MAX_CHARS:
+        return text
+    marker = "[... earlier maybe turns omitted ...]\n"
+    return marker + text[-(MAYBE_HISTORY_MAX_CHARS - len(marker)) :]
+
+
+def save_maybe_turn(
+    path: pathlib.Path | None,
+    question: str,
+    answer: str,
+    piped_context: str = "",
+) -> None:
+    """Atomically append one bounded maybe turn with private permissions."""
+    if path is None:
+        return
+    history = load_maybe_history(path)
+    history.append(
+        {
+            "question": question,
+            "answer": answer,
+            "piped_context": piped_context,
+        }
+    )
+    history = history[-MAYBE_HISTORY_LIMIT:]
+    ensure_state_dir()
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.parent.chmod(0o700)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(history, ensure_ascii=True),
+        encoding="utf-8",
+    )
+    temporary.chmod(0o600)
+    temporary.replace(path)
+    path.chmod(0o600)
+
+
+def load_gen_history(path: pathlib.Path | None) -> list[dict[str, str]]:
+    """Read one validated per-Zsh generation transcript."""
+    if path is None or not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8", errors="strict"))
+    if not isinstance(raw, list):
+        raise ValueError("Gen history is not a JSON list")
+    history: list[dict[str, str]] = []
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("prompt"), str)
+            or not isinstance(item.get("answer"), str)
+        ):
+            raise ValueError("Gen history contains an invalid turn")
+        piped_context = item.get("piped_context", "")
+        if not isinstance(piped_context, str):
+            raise ValueError(
+                "Gen history contains an invalid piped context"
+            )
+        history.append(
+            {
+                "prompt": item["prompt"],
+                "answer": item["answer"],
+                "piped_context": piped_context,
+            }
+        )
+    return history[-GEN_HISTORY_LIMIT:]
+
+
+def format_gen_history(history: list[dict[str, str]]) -> str:
+    """Format recent generation turns within the model context cap."""
+    turns = [
+        (
+            f"Q: {turn['prompt']}\n"
+            f"A: {turn['answer']}"
+            + (
+                f"\nPiped context:\n{turn.get('piped_context', '')}"
+                if turn.get("piped_context", "")
+                else ""
+            )
+        )
+        for turn in history
+    ]
+    text = "\n\n".join(turns)
+    if len(text) <= GEN_HISTORY_MAX_CHARS:
+        return text
+    marker = "[... earlier generation turns omitted ...]\n"
+    return marker + text[-(GEN_HISTORY_MAX_CHARS - len(marker)) :]
+
+
+def save_gen_turn(
+    path: pathlib.Path | None,
+    prompt: str,
+    answer: str,
+    piped_context: str = "",
+) -> None:
+    """Atomically append one bounded generation turn with private permissions."""
+    if path is None:
+        return
+    history = load_gen_history(path)
+    history.append(
+        {
+            "prompt": prompt,
+            "answer": answer,
+            "piped_context": piped_context,
+        }
+    )
+    history = history[-GEN_HISTORY_LIMIT:]
+    ensure_state_dir()
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.parent.chmod(0o700)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(history, ensure_ascii=True),
+        encoding="utf-8",
+    )
+    temporary.chmod(0o600)
+    temporary.replace(path)
+    path.chmod(0o600)
+
+
 def bound_ask_piped_context(text: str) -> str:
     """Bound piped context while retaining both head and tail evidence."""
     text = text.strip()
@@ -1488,6 +1656,17 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
 def strip_generated_code(raw: str) -> str:
     """Remove one outer Markdown code fence from generated source."""
     text = raw.strip()
+    fenced = re.findall(
+        r"```[^\n]*\n(.*?)```",
+        text,
+        flags=re.DOTALL,
+    )
+    if fenced:
+        return "\n\n".join(
+            block.strip()
+            for block in fenced
+            if block.strip()
+        )
     lines = text.splitlines()
     if len(lines) >= 2:
         first = lines[0].strip()
@@ -1502,13 +1681,27 @@ def build_maybe_payload(
     question: str,
     cwd: str,
     piped_context: str,
+    recent_maybe: str = "",
+    last_cmd: str = "",
+    exit_code: int = 0,
+    git_status: str = "",
+    history: str = "",
+    output_tail: str = "",
+    last_digest: str = "",
     model: str = "",
 ) -> dict[str, typing.Any]:
     """Build one strict System One yes/no decision request."""
     state = (
         f"cwd: {cwd}\n"
+        f"recent_maybe:\n{recent_maybe or '(none)'}\n"
         f"piped_context:\n{piped_context or '(none)'}\n"
-        f"question:\n{question}"
+        f"question:\n{question}\n"
+        f"last_cmd: {last_cmd or '(none)'}\n"
+        f"exit_code: {exit_code}\n"
+        f"git_status: {git_status or '(none)'}\n"
+        f"history:\n{history or '(none)'}\n"
+        f"last_output_tail:\n{output_tail or '(none)'}\n"
+        f"last_digest:\n{last_digest or '(none)'}"
     )
     payload: dict[str, typing.Any] = {
         "state": state,
@@ -1612,10 +1805,36 @@ def cmd_maybe(node: Node, args: argparse.Namespace) -> int:
         print(f"[crapsh] {exc}", file=sys.stderr)
         return 1
 
+    conversation_file = getattr(args, "conversation_file", None)
+    try:
+        recent_maybe = format_maybe_history(
+            load_maybe_history(conversation_file)
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            f"[crapsh] Maybe history unavailable: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+
+    digest = ""
+    if LAST_DIGEST.exists():
+        digest = LAST_DIGEST.read_text(
+            encoding="utf-8",
+            errors="replace",
+        )[:1500]
+
     payload = build_maybe_payload(
         question=args.question,
         cwd=args.cwd,
         piped_context=piped_context,
+        recent_maybe=recent_maybe,
+        last_cmd=str(getattr(args, "last_cmd", "")).strip(),
+        exit_code=int(getattr(args, "exit_code", 0)),
+        git_status=str(getattr(args, "git_status", "")).strip(),
+        history=str(getattr(args, "history", "")).strip(),
+        output_tail=str(getattr(args, "output_tail", "")).strip(),
+        last_digest=digest,
         model=node.system1_model,
     )
     try:
@@ -1629,9 +1848,21 @@ def cmd_maybe(node: Node, args: argparse.Namespace) -> int:
         max(0, int(probability * 100.0 + 0.5)),
     )
     no_percent = 100 - yes_percent
-    print(
-        f"maybe: yes={yes_percent}% no={no_percent}%"
-    )
+    answer = f"yes={yes_percent}% no={no_percent}%"
+    try:
+        save_maybe_turn(
+            conversation_file,
+            str(args.question),
+            answer,
+            piped_context,
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            f"[crapsh] Maybe history could not be saved: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"maybe: {answer}")
     return 0
 
 
@@ -1642,6 +1873,25 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"[crapsh] {exc}", file=sys.stderr)
         return 1
+
+    conversation_file = getattr(args, "conversation_file", None)
+    try:
+        recent_generation = format_gen_history(
+            load_gen_history(conversation_file)
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            f"[crapsh] Generation history unavailable: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+
+    digest = ""
+    if LAST_DIGEST.exists():
+        digest = LAST_DIGEST.read_text(
+            encoding="utf-8",
+            errors="replace",
+        )[:1500]
 
     system = (
         "You are a code generation assistant. Return source code or a "
@@ -1655,8 +1905,15 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
     )
     prompt = (
         f"prompt: {args.prompt}\n"
+        f"recent_generation:\n{recent_generation or '(none)'}\n"
         f"piped_context:\n{piped_context or '(none)'}\n"
-        f"cwd: {args.cwd}"
+        f"cwd: {args.cwd}\n"
+        f"last_cmd: {getattr(args, 'last_cmd', '') or '(none)'}\n"
+        f"exit_code: {getattr(args, 'exit_code', 0)}\n"
+        f"git_status: {getattr(args, 'git_status', '') or '(none)'}\n"
+        f"history:\n{getattr(args, 'history', '') or '(none)'}\n"
+        f"last_output_tail:\n{getattr(args, 'output_tail', '') or '(none)'}\n"
+        f"last_digest:\n{digest or '(none)'}"
     )
     try:
         raw, _ = generate_local(
@@ -1667,8 +1924,13 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
             task="code_generation",
             routing_context={
                 "prompt": args.prompt,
+                "recent_generation": recent_generation,
                 "piped_context": piped_context,
                 "cwd": args.cwd,
+                "last_exit_code": getattr(args, "exit_code", 0),
+                "git_status": getattr(args, "git_status", ""),
+                "history": getattr(args, "history", ""),
+                "output_tail": getattr(args, "output_tail", ""),
             },
         )
     except Exception as exc:
@@ -1682,6 +1944,19 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
     if not generated:
         print(
             "[crapsh] Code generation returned no output.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        save_gen_turn(
+            conversation_file,
+            str(args.prompt),
+            generated,
+            piped_context,
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(
+            f"[crapsh] Generation history could not be saved: {exc}",
             file=sys.stderr,
         )
         return 1
@@ -2136,10 +2411,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--cwd", default=".")
     p_gen.add_argument("--prompt", default="")
     p_gen.add_argument("--stdin-file", type=pathlib.Path)
+    p_gen.add_argument("--conversation-file", type=pathlib.Path)
+    p_gen.add_argument("--last-cmd", default="")
+    p_gen.add_argument("--exit-code", type=int, default=0)
+    p_gen.add_argument("--git-status", default="")
+    p_gen.add_argument("--history", default="")
+    p_gen.add_argument("--output-tail", default="")
     p_maybe = sub.add_parser("maybe")
     p_maybe.add_argument("--cwd", default=".")
     p_maybe.add_argument("--question", default="")
     p_maybe.add_argument("--stdin-file", type=pathlib.Path)
+    p_maybe.add_argument("--conversation-file", type=pathlib.Path)
+    p_maybe.add_argument("--last-cmd", default="")
+    p_maybe.add_argument("--exit-code", type=int, default=0)
+    p_maybe.add_argument("--git-status", default="")
+    p_maybe.add_argument("--history", default="")
+    p_maybe.add_argument("--output-tail", default="")
     p_qa = sub.add_parser("qa")
     p_qa.add_argument("--cwd", default=".")
     p_qa.add_argument("--stdin-file", type=pathlib.Path)
