@@ -175,7 +175,14 @@ TRAPALRM() {
 }
 
 zle-line-init() {
+  emulate -L zsh
+  (( ${+terminfo[smkx]} )) && printf '%s' "${terminfo[smkx]}"
   _crapsh_idle_cancel
+}
+
+zle-line-finish() {
+  emulate -L zsh
+  (( ${+terminfo[rmkx]} )) && printf '%s' "${terminfo[rmkx]}"
 }
 
 _crapsh_precmd() {
@@ -591,6 +598,8 @@ precmd_functions=(_crapsh_precmd ${precmd_functions:#_crapsh_precmd})
 precmd_functions=(${precmd_functions:#_crapsh_context_precmd} _crapsh_context_precmd)
 add-zsh-hook preexec _crapsh_preexec
 
+zle -N zle-line-init
+zle -N zle-line-finish
 zle -N _crapsh_tui_widget
 zle -N _crapsh_complete_widget
 zle -N _crapsh_interrupt_widget

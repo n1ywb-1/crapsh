@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import curses
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -96,6 +97,20 @@ def _run_translated_script(
     return result.returncode
 
 
+def _set_terminal_keypad(enabled: bool) -> None:
+    """Enter or leave xterm application-cursor mode."""
+    try:
+        output = sys.stdout.fileno()
+    except OSError:
+        return
+    if not os.isatty(output):
+        return
+    curses.setupterm(term=os.environ.get("TERM"))
+    capability = curses.tigetstr("smkx" if enabled else "rmkx")
+    if capability:
+        os.write(output, capability)
+
+
 def run_editor(
     *,
     cwd: pathlib.Path,
@@ -128,6 +143,7 @@ def run_editor(
     )
 
     session_dir, files = create_session(state_dir, initial)
+    _set_terminal_keypad(True)
     try:
         environment = _nvim_environment(
             files,
@@ -165,4 +181,5 @@ def run_editor(
             )
         return 0
     finally:
+        _set_terminal_keypad(False)
         shutil.rmtree(session_dir)

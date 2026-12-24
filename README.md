@@ -33,6 +33,8 @@ source /home/jeff/crapsh/crapsh.zsh
 ```
 
 The plugin is also sourced from `/home/jeff/.zshrc`.
+The launcher keeps global Zsh initialization enabled so terminfo key bindings
+and application-cursor mode match a normal interactive Zsh session.
 
 ## Local configuration
 
@@ -205,6 +207,9 @@ available. Planner mouse input is enabled, with startup terminal capability
 setup that prevents raw SGR mouse sequences from entering the buffers. The
 two panes remain vertically split and rebalance on resize; shortcut help stays
 visible in the natural-language pane title.
+The crapsh plugin preserves Zsh's `smkx`/`rmkx` application-cursor handshake,
+which is required for Mint Terminal and xterm-style arrow/mouse sequences to be
+decoded instead of printed.
 
 The interactive `plan`, `ask`, and `model` commands bypass crapsh output
 capture entirely. This keeps Neovim/fzf attached to the real terminal and

@@ -678,7 +678,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             )
             environment["ZDOTDIR"] = str(zdotdir)
             result = subprocess.run(
-                [str(settings.zsh), "-d", "-i"],
+                [str(settings.zsh), "-i"],
                 env=environment,
                 check=False,
             )

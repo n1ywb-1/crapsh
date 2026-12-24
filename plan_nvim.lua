@@ -29,6 +29,31 @@ vim.bo[command_buf].modifiable = false
 
 vim.api.nvim_set_current_win(natural_win)
 
+local function raw_key(sequence, special)
+  for _, mode in ipairs({ "n", "i" }) do
+    vim.keymap.set(mode, sequence, special, {
+      buffer = natural_buf,
+      noremap = true,
+      silent = true,
+    })
+  end
+end
+
+for _, entry in ipairs({
+  { "\27[A", "<Up>" },
+  { "\27OA", "<Up>" },
+  { "\27[B", "<Down>" },
+  { "\27OB", "<Down>" },
+  { "\27[C", "<Right>" },
+  { "\27OC", "<Right>" },
+  { "\27[D", "<Left>" },
+  { "\27OD", "<Left>" },
+  { "\27[1;5C", "<C-Right>" },
+  { "\27[1;5D", "<C-Left>" },
+}) do
+  raw_key(entry[1], entry[2])
+end
+
 local function layout_planner()
   local natural_pos = vim.api.nvim_win_get_position(natural_win)
   local command_pos = vim.api.nvim_win_get_position(command_win)
@@ -60,6 +85,7 @@ local debounce = nil
 local MAX_CONTEXT_BEFORE = 5
 local MAX_CONTEXT_AFTER = 5
 local planner_help = "Ctrl-S save | F2 run | Leader-pc cancel"
+local mouse_capture_path = vim.env.CRAPSH_PLAN_MOUSE_CAPTURE_FILE
 
 local function is_comment(text)
   return text:match("^%s*#") ~= nil
@@ -73,6 +99,25 @@ local function remove_terminal_protocol(text)
   cleaned = cleaned:gsub("\27%].-\27\\", "")
   cleaned = cleaned:gsub("[\1-\8\11\12\14-\31\127]", "")
   return cleaned
+end
+
+local function write_mouse_capture()
+  if not mouse_capture_path or mouse_capture_path == "" then
+    return
+  end
+  local natural = vim.api.nvim_buf_get_lines(natural_buf, 0, -1, false)
+  vim.fn.writefile({
+    "command_window="
+      .. tostring(vim.api.nvim_get_current_win() == command_win),
+    "natural=" .. table.concat(natural, "\n"),
+  }, mouse_capture_path)
+end
+
+if mouse_capture_path and mouse_capture_path ~= "" then
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    once = true,
+    callback = write_mouse_capture,
+  })
 end
 
 local function sanitize_terminal_protocol()
@@ -271,6 +316,12 @@ vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
 local spinner_timer = vim.uv.new_timer()
 spinner_timer:start(80, 80, vim.schedule_wrap(update_status))
 
+local mouse_capture_timer = nil
+if mouse_capture_path and mouse_capture_path ~= "" then
+  mouse_capture_timer = vim.uv.new_timer()
+  mouse_capture_timer:start(20, 20, vim.schedule_wrap(write_mouse_capture))
+end
+
 local function pending_work()
   return active or #queue > 0
 end
@@ -357,6 +408,10 @@ then
       quit_timer:close()
       spinner_timer:stop()
       spinner_timer:close()
+      if mouse_capture_timer then
+        mouse_capture_timer:stop()
+        mouse_capture_timer:close()
+      end
       vim.cmd("qa!")
     end
   end))
@@ -374,6 +429,10 @@ if vim.env.CRAPSH_PLAN_HEADLESS_MOUSE_TEST == "1" then
   vim.cmd("silent! wall")
   spinner_timer:stop()
   spinner_timer:close()
+  if mouse_capture_timer then
+    mouse_capture_timer:stop()
+    mouse_capture_timer:close()
+  end
   os.exit(0)
 end
 

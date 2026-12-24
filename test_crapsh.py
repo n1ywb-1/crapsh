@@ -810,6 +810,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("for index, text in ipairs(previous)", script)
         self.assertIn('"--script-context"', script)
         self.assertIn("build_script_context", script)
+        self.assertIn('{ "\\27[A", "<Up>" }', script)
 
     def test_zsh_control_arrow_sequences_are_bound(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
@@ -831,6 +832,13 @@ class TestCrapshUnit(unittest.TestCase):
         lines = proc.stdout.splitlines()
         self.assertIn('"^[[1;5D" backward-word', lines)
         self.assertIn('"^[[1;5C" forward-word', lines)
+
+    def test_zle_application_cursor_mode_is_preserved(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn("terminfo[smkx]", source_text)
+        self.assertIn("terminfo[rmkx]", source_text)
+        self.assertIn("zle -N zle-line-finish", source_text)
 
     def test_plan_script_context_is_bounded_and_excludes_current_line(
         self,
@@ -950,30 +958,20 @@ class TestCrapshUnit(unittest.TestCase):
             self.skipTest("Neovim is unavailable")
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = pathlib.Path(tmp)
-            _, files = planui.create_session(state_dir, ["# note"])
-            fake_client = state_dir / "fake_plan_client.py"
-            fake_client.write_text('print("unexpected")\n', encoding="utf-8")
+            capture_file = state_dir / "mouse-state.txt"
             environment = os.environ.copy()
-            environment.update(
-                {
-                    "CRAPSH_PLAN_NATURAL": str(files.natural),
-                    "CRAPSH_PLAN_COMMAND": str(files.command),
-                    "CRAPSH_PLAN_ACTION": str(files.action),
-                    "CRAPSH_PLAN_CWD": "/tmp",
-                    "CRAPSH_PLAN_PYTHON": sys.executable,
-                    "CRAPSH_PLAN_CLIENT": str(fake_client),
-                    "TERM": "xterm-256color",
-                }
+            environment["CRAPSH_PLAN_MOUSE_CAPTURE_FILE"] = str(capture_file)
+            environment["CRAPSH_STATE_DIR"] = str(state_dir / "state")
+            environment["CRAPSH_PY"] = str(
+                pathlib.Path(__file__).with_name("crapsh.py")
             )
+            environment["TERM"] = "xterm-256color"
             master, slave = pty.openpty()
             proc = subprocess.Popen(
                 [
-                    nvim,
-                    "-u",
-                    str(pathlib.Path.home() / ".config/nvim/init.lua"),
-                    "-S",
+                    sys.executable,
                     str(
-                        pathlib.Path(__file__).with_name("plan_nvim.lua")
+                        pathlib.Path(__file__).with_name("start_crapsh.py")
                     ),
                 ],
                 stdin=slave,
@@ -983,26 +981,28 @@ class TestCrapshUnit(unittest.TestCase):
             )
             os.close(slave)
             try:
+                time.sleep(0.8)
+                os.write(master, b"plan note\r")
+                time.sleep(0.8)
                 for column in range(10, 110):
                     os.write(master, f"\x1b[<35;{column};5M".encode())
-                time.sleep(0.5)
-                os.write(master, b"\x1b[<0;10;5M\x1b[<0;10;5m")
                 time.sleep(0.1)
-                os.write(master, b"i")
-                time.sleep(0.1)
-                os.write(master, b"\x1b[<35;111;5M")
-                time.sleep(0.1)
-                os.write(master, b"\x1b:w!\r:qa!\r")
-                proc.wait(timeout=10)
+                os.write(master, b"\x1b[<0;60;5M\x1b[<0;60;5m")
+                time.sleep(0.4)
+                self.assertIn(
+                    "command_window=true",
+                    capture_file.read_text(encoding="utf-8"),
+                )
             finally:
                 if proc.poll() is None:
                     proc.terminate()
                     proc.wait(timeout=5)
                 os.close(master)
-            self.assertEqual(proc.returncode, 0)
-            self.assertEqual(
-                files.natural.read_text(encoding="utf-8").strip(),
-                "# note",
+            state = capture_file.read_text(encoding="utf-8")
+            self.assertNotIn("\x1b[<", state)
+            self.assertNotIn(
+                "command_window=false",
+                state,
             )
 
     def test_plan_comment_text_is_not_sent_to_translator(self) -> None:
@@ -1105,6 +1105,20 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_CONTEXT_GAUGE"], "1")
         self.assertEqual(env["CRAPSH_CONTEXT_TIMEOUT"], "0.3")
         self.assertEqual(env["CRAPSH_CONTEXT_MAX"], "32768")
+
+    def test_launcher_uses_global_zsh_terminal_initialization(self) -> None:
+        completed: subprocess.CompletedProcess[list[str]] = (
+            subprocess.CompletedProcess([], 0)
+        )
+        with mock.patch(
+            "start_crapsh.subprocess.run",
+            return_value=completed,
+        ) as run:
+            rc = start_crapsh.main([])
+        self.assertEqual(rc, 0)
+        command = run.call_args.args[0]
+        self.assertNotIn("-d", command)
+        self.assertIn("-i", command)
 
     def test_zsh_shift_tab_binding_and_fallback_chords(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
@@ -1478,7 +1492,7 @@ class TestCrapshUnit(unittest.TestCase):
                 [
                     "script",
                     "-qfec",
-                    f'ZDOTDIR="{zdotdir}" zsh -d -i',
+                    f'ZDOTDIR="{zdotdir}" zsh -i',
                     "/dev/null",
                 ],
                 input="\n\x04",
