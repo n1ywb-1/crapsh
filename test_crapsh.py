@@ -43,6 +43,17 @@ class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
                 b"# TYPE llamacpp:kv_cache_tokens gauge\n"
                 b"llamacpp:kv_cache_tokens 512\n"
             )
+        elif self.path == "/v1/models":
+            payload = json.dumps(
+                {
+                    "data": [
+                        {
+                            "id": "qwen4-swift-iq4-xs",
+                            "object": "model",
+                        }
+                    ]
+                }
+            ).encode("utf-8")
         else:
             self.send_error(404)
             return
@@ -340,6 +351,59 @@ class TestCrapshUnit(unittest.TestCase):
             server.server_close()
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue().strip(), "ctx=512/32768")
+
+    def test_model_profiles_use_verified_lifecycle_configs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = pathlib.Path(tmp)
+            model_root = config_dir / "models"
+            model_root.mkdir()
+            default_model = model_root / "default.gguf"
+            trial_model = model_root / "trial.gguf"
+            default_model.write_bytes(b"default")
+            trial_model.write_bytes(b"trial")
+            (config_dir / "ikllama-lifecycle.ini").write_text(
+                (
+                    "[ikllama]\n"
+                    f"model = {default_model}\n"
+                    "alias = default-model\n"
+                ),
+                encoding="utf-8",
+            )
+            (config_dir / "ikllama-lifecycle-trial.ini").write_text(
+                (
+                    "[ikllama]\n"
+                    f"model = {trial_model}\n"
+                    "alias = trial-model\n"
+                ),
+                encoding="utf-8",
+            )
+            profiles = crapsh.discover_model_profiles(
+                config_dir,
+                {"trial-model"},
+                "/home/jeff/home-lan/scripts/ikllamalifecycle.py",
+            )
+
+        self.assertEqual([profile.alias for profile in profiles], [
+            "default-model",
+            "trial-model",
+        ])
+        self.assertFalse(profiles[0].active)
+        self.assertTrue(profiles[1].active)
+        self.assertTrue(profiles[0].available)
+        self.assertIn("--config", profiles[1].restart_command)
+        self.assertIn("restart --execute", profiles[1].restart_command)
+        self.assertNotIn("--config", profiles[0].restart_command)
+
+    def test_active_model_discovery_reads_openai_model_list(self) -> None:
+        server, url = start_mock_server()
+        try:
+            self.assertEqual(
+                crapsh.active_model_ids(url, 5.0),
+                {"qwen4-swift-iq4-xs"},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_is_destructive(self) -> None:
         destructive = (
@@ -1047,6 +1111,44 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("QUEUED=git status", proc.stdout)
         self.assertIn("--conversation-file", arguments)
         self.assertIn("ask.history.", arguments)
+
+    def test_zsh_model_alias_queues_explicit_restart(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            fake_client.write_text(
+                (
+                    'import json\n'
+                    'print(json.dumps({"active_ids": ["active-model"], '
+                    '"error": "", "profiles": ['
+                    '{"alias": "active-model", "active": True, '
+                    '"available": True, "restart_command": ""},'
+                    '{"alias": "other-model", "active": False, '
+                    '"available": True, "restart_command": '
+                    '"python3 lifecycle.py restart --execute"}]}))\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                'zle() { :; }\n'
+                'fzf() { sed -n 2p; }\n'
+                'print() { if [[ "$1" == "-z" ]]; then '
+                'printf "QUEUED=%s\\n" "${@: -1}"; '
+                'else builtin print "$@"; fi; }\n'
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                'model\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(
+            "QUEUED=python3 lifecycle.py restart --execute",
+            proc.stdout,
+        )
 
     def test_zsh_plan_alias_launches_editor(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 import dataclasses
 import io
 import json
@@ -38,6 +39,168 @@ class Node:
     timeout: float
     api_mode: str = "openai"
     feature_models: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True)
+class ModelProfile:
+    """One verified local ik_llama lifecycle profile."""
+
+    alias: str
+    model: pathlib.Path
+    config: pathlib.Path
+    active: bool
+    available: bool
+    restart_command: str
+
+
+def _read_model_profile_values(
+    config: pathlib.Path,
+    defaults: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Read one profile's model and alias, inheriting default values."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        with config.open("r", encoding="utf-8") as stream:
+            parser.read_file(stream, source=str(config))
+    except configparser.Error as error:
+        raise ValueError(f"invalid model profile {config}: {error}") from error
+    values = dict(defaults or {})
+    if parser.has_section("ikllama"):
+        for key in ("model", "alias"):
+            if parser.has_option("ikllama", key):
+                values[key] = parser.get("ikllama", key, raw=True).strip()
+    return values
+
+
+def discover_model_profiles(
+    config_dir: pathlib.Path,
+    active_ids: set[str],
+    lifecycle_script: str,
+) -> list[ModelProfile]:
+    """Discover restartable ik_llama profiles from verified local INI files."""
+    default_config = config_dir / "ikllama-lifecycle.ini"
+    if not default_config.is_file():
+        raise ValueError(f"default ik_llama config not found: {default_config}")
+    defaults = _read_model_profile_values(default_config)
+    profiles: list[ModelProfile] = []
+    configs = [default_config]
+    configs.extend(
+        config
+        for config in sorted(config_dir.glob("ikllama-lifecycle*.ini"))
+        if config != default_config
+    )
+    for config in configs:
+        values = _read_model_profile_values(
+            config,
+            defaults if config != default_config else None,
+        )
+        alias = values.get("alias", "").strip()
+        model_text = values.get("model", "").strip()
+        if not alias or not model_text:
+            raise ValueError(f"model profile missing alias/model: {config}")
+        model = pathlib.Path(model_text).expanduser()
+        if not model.is_absolute():
+            model = (config.parent / model).resolve()
+        config_argument = (
+            ""
+            if config == default_config
+            else f" --config {shlex.quote(str(config))}"
+        )
+        command = (
+            f"python3 {shlex.quote(lifecycle_script)}"
+            f"{config_argument} restart --execute"
+        )
+        profiles.append(
+            ModelProfile(
+                alias=alias,
+                model=model,
+                config=config,
+                active=alias in active_ids,
+                available=model.is_file(),
+                restart_command=command,
+            )
+        )
+    return profiles
+
+
+def active_model_ids(base_url: str, timeout: float) -> set[str]:
+    """Return model aliases currently loaded by the local ik_llama server."""
+    with urllib.request.urlopen(
+        f"{base_url.rstrip('/')}/v1/models",
+        timeout=timeout,
+    ) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("model list is not a JSON object")
+    models = payload.get("data")
+    if not isinstance(models, list):
+        raise ValueError("model list has no data array")
+    active: set[str] = set()
+    for model in models:
+        if not isinstance(model, dict):
+            continue
+        model_id = model.get("id")
+        if isinstance(model_id, str) and model_id:
+            active.add(model_id)
+    return active
+
+
+def cmd_models(node: Node, args: argparse.Namespace) -> int:
+    """List verified local model profiles and the active server model."""
+    config_dir = pathlib.Path(args.config_dir).expanduser().resolve()
+    error = ""
+    try:
+        active_ids = active_model_ids(node.url, node.timeout)
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+        ValueError,
+    ) as exc:
+        active_ids = set()
+        error = str(exc)
+    try:
+        profiles = discover_model_profiles(
+            config_dir,
+            active_ids,
+            args.lifecycle_script,
+        )
+    except ValueError as exc:
+        print(
+            json.dumps(
+                {
+                    "active_ids": sorted(active_ids),
+                    "error": str(exc),
+                    "profiles": [],
+                }
+            )
+        )
+        return 1
+    print(
+        json.dumps(
+            {
+                "active_ids": sorted(active_ids),
+                "error": error,
+                "profiles": [
+                    {
+                        "alias": profile.alias,
+                        "model": str(profile.model),
+                        "config": str(profile.config),
+                        "active": profile.active,
+                        "available": profile.available,
+                        "restart_command": (
+                            profile.restart_command
+                            if profile.available and not profile.active
+                            else ""
+                        ),
+                    }
+                    for profile in profiles
+                ],
+            }
+        )
+    )
+    return 0
 
 
 def load_config() -> Node:
@@ -1177,6 +1340,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_context = sub.add_parser("context")
     p_context.add_argument("--timeout", type=float, default=0.3)
     p_context.add_argument("--max-context", type=int, default=32768)
+    p_models = sub.add_parser("models")
+    p_models.add_argument(
+        "--config-dir",
+        default="/home/jeff/home-lan/config",
+    )
+    p_models.add_argument(
+        "--lifecycle-script",
+        default="/home/jeff/home-lan/scripts/ikllamalifecycle.py",
+    )
 
     for name in ("plan", "tui"):
         p = sub.add_parser(name)
@@ -1238,6 +1410,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_tui(node, args)
     if args.subcmd == "context":
         return cmd_context(node, args)
+    if args.subcmd == "models":
+        return cmd_models(node, args)
     return 2
 
 

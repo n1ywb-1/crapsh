@@ -102,6 +102,36 @@ python3 /home/jeff/crapsh/start_crapsh.py \
 
 ## Features
 
+### `model`
+
+Open an `fzf` list of verified local ik_llama lifecycle profiles:
+
+```sh
+model
+```
+
+crapsh discovers profiles from
+`/home/jeff/home-lan/config/ikllama-lifecycle*.ini`, checks their GGUF files,
+and reads `/v1/models` to mark the currently loaded alias. The active profile
+is shown with `*`; missing model files are shown as `[missing GGUF]`.
+
+ik_llama exposes only the model loaded when the server starts. It does not
+hot-swap models. Selecting another verified profile queues, but does not run,
+the exact lifecycle restart command, for example:
+
+```sh
+python3 /home/jeff/home-lan/scripts/ikllamalifecycle.py \
+  --config /home/jeff/home-lan/config/ikllama-lifecycle-qwen35-9b.ini \
+  restart --execute
+```
+
+Review the queued command and press Enter to perform the restart. `model`
+therefore supports selection without an implicit stop/restart or background
+server mutation. Override discovery paths with:
+
+- `CRAPSH_IKLLAMA_CONFIG_DIR`
+- `CRAPSH_IKLLAMA_LIFECYCLE`
+
 ### `ask`
 
 Ask for a command in natural language, or ask a shell-context question:

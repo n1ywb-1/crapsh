@@ -402,6 +402,53 @@ plan() {
     --initial "$initial"
 }
 
+model() {
+  local lifecycle="${CRAPSH_IKLLAMA_LIFECYCLE:-/home/jeff/home-lan/scripts/ikllamalifecycle.py}"
+  local config_dir="${CRAPSH_IKLLAMA_CONFIG_DIR:-/home/jeff/home-lan/config}"
+  local output_file="${CRAPSH_STATE_DIR}/models.$$.out"
+  python3 "$CRAPSH_PY" models \
+    --config-dir "$config_dir" \
+    --lifecycle-script "$lifecycle" > "$output_file"
+  local rc=$?
+  if (( rc != 0 )); then
+    cat -- "$output_file" >&2
+    rm -f -- "$output_file"
+    return $rc
+  fi
+
+  local models_json
+  models_json="$(cat -- "$output_file" 2>/dev/null)"
+  rm -f -- "$output_file"
+  local error
+  error="$(printf "%s" "$models_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("error", ""))' 2>/dev/null)"
+  [[ -z "$error" ]] || print -u2 "[crapsh] Active model unavailable: $error"
+
+  local menu
+  menu="$(printf "%s" "$models_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print("%s%s%s :: %s" % ("* " if p.get("active") else "  ", p.get("alias", "model"), " [missing GGUF]" if not p.get("available") else "", p.get("restart_command", ""))) for p in d.get("profiles", [])]')"
+  [[ -n "$menu" ]] || {
+    print -u2 "[crapsh] No ik_llama model profiles found"
+    return 1
+  }
+  menu+=$'\n'"Return to prompt :: "
+
+  local selected
+  if (( $+functions[fzf] )) || (( $+commands[fzf] )); then
+    selected="$(printf "%s\n" "$menu" | fzf \
+      --prompt='ik_llama model> ' \
+      --height=40% \
+      --reverse)"
+  else
+    print -r -- "$menu"
+    return 1
+  fi
+  (( $? == 0 )) || return $?
+  if [[ "$selected" == *" :: "* ]]; then
+    local command="${selected#* :: }"
+    [[ -n "$command" ]] && print -z -- "$command"
+  fi
+  return 0
+}
+
 # ZLE widget: Ctrl+G opens Tier 1 next-action TUI
 _crapsh_tui_widget() {
   local git_st=""
