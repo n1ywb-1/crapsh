@@ -29,7 +29,9 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - line edits invalidate queued/running translations until cursor exit
 - active and queued translations restart once per line
 - next-action planning
-- untimed foreground `fzf` selection after planner inference
+- untimed foreground `fzf` selection after one bounded planner inference
+- four-candidate deduplicated menu caps for plan and ask choices
+- destructive model candidates omitted from menu handoff
 - exit-code-aware log summarization
 - small-model pass/fail/unclear classification for contradictory or
   missing-exit evidence

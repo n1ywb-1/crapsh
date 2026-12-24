@@ -52,6 +52,7 @@ BUILT_IN = {
     "context_gauge": "true",
     "context_timeout": "0.3",
     "context_max": "32768",
+    "menu_max_tokens": "128",
 }
 
 ALLOWED_OPTIONS = frozenset(BUILT_IN)
@@ -96,6 +97,7 @@ class LauncherSettings:
     context_gauge: bool
     context_timeout: float
     context_max: int
+    menu_max_tokens: int
 
 
 def _read_ini(paths: Sequence[Path]) -> configparser.ConfigParser:
@@ -372,6 +374,12 @@ def load_settings(
         getattr(parsed, "context_max", None),
         _effective(parser, "context_max"),
     ).strip()
+    menu_max_tokens_raw = _environment_override(
+        environment,
+        "CRAPSH_MENU_MAX_TOKENS",
+        getattr(parsed, "menu_max_tokens", None),
+        _effective(parser, "menu_max_tokens"),
+    ).strip()
 
     timeout_raw = _environment_override(
         environment,
@@ -443,10 +451,20 @@ def load_settings(
         raise LauncherError(
             f"invalid context gauge configuration: {error}"
         ) from error
+    try:
+        menu_max_tokens = int(menu_max_tokens_raw)
+    except ValueError as error:
+        raise LauncherError(
+            "invalid menu max tokens configuration"
+        ) from error
     if context_timeout <= 0:
         raise LauncherError("context timeout must be positive")
     if context_max <= 0:
         raise LauncherError("context max must be positive")
+    if not 16 <= menu_max_tokens <= 512:
+        raise LauncherError(
+            "menu max tokens must be between 16 and 512"
+        )
     plan_after_command = plan_after_command_raw in {"1", "true", "yes", "on"}
     sf_after_command = sf_after_command_raw in {"1", "true", "yes", "on"}
     idle_plan = idle_plan_raw in {"1", "true", "yes", "on"}
@@ -483,6 +501,7 @@ def load_settings(
         context_gauge=context_gauge_raw in {"1", "true", "yes", "on"},
         context_timeout=context_timeout,
         context_max=context_max,
+        menu_max_tokens=menu_max_tokens,
     )
 
 
@@ -548,6 +567,7 @@ def build_environment(
             ).strip().lower() in {"1", "true", "yes", "on"},
             context_timeout=float(_effective(parser, "context_timeout")),
             context_max=int(_effective(parser, "context_max")),
+            menu_max_tokens=int(_effective(parser, "menu_max_tokens")),
         )
     else:
         environment = dict(base_environment or {})
@@ -589,6 +609,7 @@ def build_environment(
             ),
             "CRAPSH_CONTEXT_TIMEOUT": str(settings.context_timeout),
             "CRAPSH_CONTEXT_MAX": str(settings.context_max),
+            "CRAPSH_MENU_MAX_TOKENS": str(settings.menu_max_tokens),
         }
     )
     return environment
@@ -690,6 +711,7 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.set_defaults(context_gauge=None)
     parser.add_argument("--context-timeout", type=float)
     parser.add_argument("--context-max", type=int)
+    parser.add_argument("--menu-max-tokens", type=int)
     return parser.parse_args(arguments)
 
 

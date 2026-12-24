@@ -2106,6 +2106,82 @@ class TestCrapshUnit(unittest.TestCase):
             ],
         )
 
+    def test_menu_candidates_caps_deduplicates_and_removes_destructive(
+        self,
+    ) -> None:
+        actions = [
+            {"label": "Status", "cmd": "git status"},
+            {"label": "Duplicate", "cmd": "git status"},
+            {"label": "Diff", "cmd": "git diff --stat"},
+            {"label": "Delete", "cmd": "rm -rf build"},
+            {"label": "Tests", "cmd": "pytest -q"},
+            {"label": "Files", "cmd": "ls -la"},
+            {"label": "Extra", "cmd": "git log -n 5"},
+        ]
+        self.assertEqual(
+            crapsh.clean_menu_candidates(actions),
+            [
+                {"label": "Status", "cmd": "git status"},
+                {"label": "Diff", "cmd": "git diff --stat"},
+                {"label": "Tests", "cmd": "pytest -q"},
+                {"label": "Files", "cmd": "ls -la"},
+            ],
+        )
+
+    def test_clean_ask_actions_caps_and_deduplicates_choices(self) -> None:
+        choices = [
+            "git status",
+            "git diff --stat",
+            "pytest -q",
+            "ls -la",
+            "git log -n 5",
+        ]
+        cleaned = crapsh.clean_ask_actions(
+            {
+                "actions": [
+                    {"label": "Status", "cmd": "git status"},
+                ],
+                "choices": choices,
+            }
+        )
+        self.assertEqual(len(cleaned), 4)
+        self.assertEqual(
+            [action["cmd"] for action in cleaned],
+            [
+                "git status",
+                "git diff --stat",
+                "pytest -q",
+                "ls -la",
+            ],
+        )
+
+    def test_openai_menu_request_has_bounded_output_tokens(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+                menu_max_tokens=80,
+            )
+            response = crapsh.call_openai(
+                node,
+                "cwd: /tmp\nlast_cmd: git status",
+                "You are a concise Unix shell planner.",
+                json_mode=True,
+                task="next_actions",
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("pytest -q", response)
+        self.assertEqual(
+            MockOllamaHandler.last_payload["max_tokens"],
+            80,
+        )
+
     def test_plan_session_creates_owner_only_buffers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = pathlib.Path(tmp)
@@ -2587,6 +2663,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_CONTEXT_GAUGE"], "1")
         self.assertEqual(env["CRAPSH_CONTEXT_TIMEOUT"], "0.3")
         self.assertEqual(env["CRAPSH_CONTEXT_MAX"], "32768")
+        self.assertEqual(env["CRAPSH_MENU_MAX_TOKENS"], "128")
 
     def test_launcher_uses_global_zsh_terminal_initialization(self) -> None:
         completed: subprocess.CompletedProcess[list[str]] = (
@@ -2712,6 +2789,8 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn('"$CRAPSH_PY" plan', source_text)
         self.assertIn("_crapsh_choose_plan_action", source_text)
         self.assertNotIn('"$CRAPSH_PY" tui', source_text)
+        self.assertIn("--select-1", source_text)
+        self.assertIn("--exit-0", source_text)
         python_source = pathlib.Path(__file__).with_name("crapsh.py").read_text(
             encoding="utf-8"
         )

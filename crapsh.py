@@ -42,6 +42,8 @@ QA_FILE_MAX_BYTES = 200000
 QA_FILE_CONTEXT_MAX_CHARS = 30000
 QA_PIPED_CONTEXT_MAX_CHARS = 24000
 QA_MAX_FILES = 20
+MENU_CANDIDATE_LIMIT = 4
+MENU_DEFAULT_MAX_TOKENS = 128
 
 
 @dataclasses.dataclass(frozen=True)
@@ -57,6 +59,7 @@ class Node:
     system1_url: str = "http://127.0.0.1:8083"
     system1_model: str = ""
     feature_urls: dict[str, str] = dataclasses.field(default_factory=dict)
+    menu_max_tokens: int = MENU_DEFAULT_MAX_TOKENS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -233,6 +236,20 @@ def load_config() -> Node:
         "shell_question": os.environ.get("CRAPSH_ASK_MODEL", "").strip(),
         "code_generation": os.environ.get("CRAPSH_GEN_MODEL", "").strip(),
     }
+    menu_max_tokens_raw = os.environ.get(
+        "CRAPSH_MENU_MAX_TOKENS",
+        str(MENU_DEFAULT_MAX_TOKENS),
+    ).strip()
+    try:
+        menu_max_tokens = int(menu_max_tokens_raw)
+    except ValueError as error:
+        raise ValueError(
+            "CRAPSH_MENU_MAX_TOKENS must be an integer"
+        ) from error
+    if not 16 <= menu_max_tokens <= 512:
+        raise ValueError(
+            "CRAPSH_MENU_MAX_TOKENS must be between 16 and 512"
+        )
     general_api = os.environ.get("CRAPSH_API_MODE", "openai").strip().lower()
     api_mode = os.environ.get("CRAPSH_API_MODE", general_api).strip().lower()
     if api_mode not in {"openai", "ollama", "auto"}:
@@ -265,6 +282,7 @@ def load_config() -> Node:
             "",
         ).strip(),
         feature_urls=feature_urls,
+        menu_max_tokens=menu_max_tokens,
     )
 
 
@@ -374,6 +392,8 @@ def call_ollama_api(
         "options": {"temperature": 0.1},
         "routing_hints": hints,
     }
+    if task in {"next_actions", "shell_question"}:
+        payload["options"]["num_predict"] = node.menu_max_tokens
     if json_mode:
         payload["format"] = "json"
     data = json.dumps(payload).encode("utf-8")
@@ -424,6 +444,8 @@ def call_openai(
         "temperature": 0.1,
         "routing_hints": hints,
     }
+    if task in {"next_actions", "shell_question"}:
+        payload["max_tokens"] = node.menu_max_tokens
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         endpoint,
@@ -1038,6 +1060,29 @@ def clean_plan_actions(actions: object) -> list[dict[str, str]]:
     return cleaned
 
 
+def clean_menu_candidates(actions: object) -> list[dict[str, str]]:
+    """Normalize bounded, one-line menu candidates without executing them."""
+    cleaned: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for action in clean_plan_actions(actions):
+        label = " ".join(action["label"].split())
+        command = action["cmd"].strip()
+        if (
+            not label
+            or not command
+            or "\n" in command
+            or "\r" in command
+            or is_destructive(command)
+            or command in seen
+        ):
+            continue
+        seen.add(command)
+        cleaned.append({"label": label, "cmd": command})
+        if len(cleaned) == MENU_CANDIDATE_LIMIT:
+            break
+    return cleaned
+
+
 def clean_ask_actions(parsed: object) -> list[dict[str, str]]:
     """Normalize command actions and alternative command choices."""
     if not isinstance(parsed, dict):
@@ -1068,15 +1113,7 @@ def clean_ask_actions(parsed: object) -> list[dict[str, str]]:
             continue
         if command:
             actions.append({"label": label or command, "cmd": command})
-
-    unique: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for action in actions:
-        key = f"{action['label']}\0{action['cmd']}"
-        if key not in seen:
-            unique.append(action)
-            seen.add(key)
-    return unique
+    return clean_menu_candidates(actions)
 
 
 def load_ask_history(path: pathlib.Path | None) -> list[dict[str, str]]:
@@ -1875,9 +1912,9 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
         'shape: {"answer": "short useful answer", "actions": '
         '[{"label": "short label", "cmd": "shell command"}], "choices": '
         '["alternative shell command"]}. Put executable shell commands in '
-        "actions or choices. Keep explanatory alternatives in the answer "
-        "instead of the menu. Omit fields that have no entries. Never execute "
-        "a command."
+        "actions or choices, with at most 4 total menu candidates. Keep "
+        "explanatory alternatives in the answer instead of the menu. Omit "
+        "fields that have no entries. Never execute a command."
     )
     history = str(getattr(args, "history", "")).strip() or "(none)"
     output_tail = str(getattr(args, "output_tail", "")).strip() or "(none)"
@@ -3060,7 +3097,8 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
     system = (
         "You are a concise Unix shell planner. Return ONLY JSON: "
         '{"actions": [{"label": "short label", "cmd": "shell command"}]}. '
-        "Include 2 to 4 likely next actions."
+        "Include at most 4 likely next actions, with no duplicates, fences, "
+        "prose, or explanatory fields."
     )
     history = str(getattr(args, "history", "")).strip() or "(none)"
     output_tail = str(getattr(args, "output_tail", "")).strip() or "(none)"
@@ -3089,7 +3127,7 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
             },
         )
         parsed = parse_json_object(raw)
-        actions = clean_plan_actions(parsed.get("actions", []))
+        actions = clean_menu_candidates(parsed.get("actions", []))
     except Exception as exc:
         print(
             json.dumps(
@@ -3129,7 +3167,7 @@ def cmd_tui(node: Node, args: argparse.Namespace) -> int:
         print(f"[crapsh] {reason}", file=sys.stderr)
         return 1
 
-    actions = clean_plan_actions(data.get("actions", []))
+    actions = clean_menu_candidates(data.get("actions", []))
     lines = [
         f"{action['label']} :: {action['cmd']}"
         for action in actions
@@ -3306,7 +3344,11 @@ def main(argv: list[str] | None = None) -> int:
     """Run one crapsh command with cancellation-safe SIGINT handling."""
     signal.signal(signal.SIGINT, signal.default_int_handler)
     args = build_parser().parse_args(argv)
-    node = load_config()
+    try:
+        node = load_config()
+    except ValueError as error:
+        print(f"[crapsh] Invalid configuration: {error}", file=sys.stderr)
+        return 2
     if args.subcmd == "fix":
         return cmd_fix(node, args)
     if args.subcmd == "complete":

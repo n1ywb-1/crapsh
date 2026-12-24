@@ -457,7 +457,11 @@ _crapsh_choose_plan_action() {
   if [[ -z "$menu" ]]; then
     return 1
   fi
-  menu+=$'\n'"Return to prompt :: "
+  local -a menu_lines
+  menu_lines=("${(@f)menu}")
+  if (( ${#menu_lines} > 1 )); then
+    menu+=$'\n'"Return to prompt :: "
+  fi
 
   if (( $+functions[fzf] )) || (( $+commands[fzf] )); then
     [[ -n "${WIDGET:-}" ]] && zle -I
@@ -465,7 +469,9 @@ _crapsh_choose_plan_action() {
     selected="$(printf "%s\n" "$menu" | fzf \
       --prompt='crapsh> ' \
       --height=40% \
-      --reverse)"
+      --reverse \
+      --select-1 \
+      --exit-0)"
     local rc=$?
     (( rc == 0 )) || return $rc
     if [[ "$selected" == *" :: "* ]]; then

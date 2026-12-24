@@ -87,7 +87,13 @@ export CRAPSH_ASK_MODEL=qwen-ask
 export CRAPSH_GEN_MODEL=qwen-gen
 export CRAPSH_SYSTEM1_URL=http://127.0.0.1:8083
 export CRAPSH_SYSTEM1_MODEL=julia1
+export CRAPSH_MENU_MAX_TOKENS=128
 ```
+
+`CRAPSH_MENU_MAX_TOKENS` bounds next-action and ask-menu generation. It must
+be an integer from 16 through 512. The default is 128. Live 35B Lemur tests
+showed 48/64/80-token bounds could truncate menu JSON; 96 produced a complete
+plan menu, while the richer ask menu required 128.
 
 Set `CRAPSH_SUMMARIZE_MODEL` or another feature override only to an exact
 lifecycle alias that is already loaded and verified. Aion is a separate
@@ -508,7 +514,11 @@ The planner receives:
 The Lemur request shows the animated planning status, then the `fzf` menu
 opens as a separate foreground interaction. The menu has no fixed timeout:
 it remains available until a suggestion is selected or the user returns to
-the prompt. Cancelling the menu leaves the command buffer unchanged.
+the prompt. Cancelling the menu leaves the command buffer unchanged. Menu
+generation produces at most four distinct read-only-or-mutation-safe candidates
+in one JSON request; destructive commands are omitted and no candidate executes
+automatically. `fzf --select-1 --exit-0` provides a fast path when only one real
+candidate remains.
 
 Set `CRAPSH_PLAN_AFTER_COMMAND=1` or
 `plan_after_command = true` to print a short plan after every command.
