@@ -29,6 +29,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - line edits invalidate queued/running translations until cursor exit
 - active and queued translations restart once per line
 - next-action planning
+- active ZLE buffer as primary direct command intent for Ctrl+G
 - untimed foreground `fzf` selection after one bounded planner inference
 - four-candidate deduplicated menu caps for plan and ask choices
 - destructive model candidates omitted from menu handoff

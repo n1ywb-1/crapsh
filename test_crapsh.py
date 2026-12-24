@@ -1098,6 +1098,50 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(data["node"], "lemur")
         self.assertEqual(data["actions"][0]["cmd"], "pytest -q")
 
+    def test_local_planner_prioritizes_active_request(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            args = argparse.Namespace(
+                cwd="/tmp",
+                request="show staged files",
+                last_cmd="git status",
+                exit_code=0,
+                git_status="M file",
+                history="git status",
+                output_tail="",
+            )
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                rc = crapsh.cmd_plan(node, args)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0, buffer.getvalue())
+        payload = MockOllamaHandler.last_payload
+        self.assertEqual(
+            payload["routing_hints"]["context"]["request"],
+            "show staged files",
+        )
+        prompt = next(
+            message["content"]
+            for message in payload["messages"]
+            if message["role"] == "user"
+        )
+        system = next(
+            message["content"]
+            for message in payload["messages"]
+            if message["role"] == "system"
+        )
+        self.assertIn("active_request: show staged files", prompt)
+        self.assertIn("active request is primary", system.lower())
+
     def test_local_ask_returns_answer_and_command_choices(self) -> None:
         server, url = start_mock_server()
         try:
@@ -2787,6 +2831,7 @@ class TestCrapshUnit(unittest.TestCase):
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         source_text = zsh_file.read_text(encoding="utf-8")
         self.assertIn('"$CRAPSH_PY" plan', source_text)
+        self.assertIn('--request "$BUFFER"', source_text)
         self.assertIn("_crapsh_choose_plan_action", source_text)
         self.assertNotIn('"$CRAPSH_PY" tui', source_text)
         self.assertIn("--select-1", source_text)
@@ -2795,6 +2840,40 @@ class TestCrapshUnit(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertNotIn("timeout=30", python_source)
+
+    def test_zsh_planner_forwards_current_buffer_as_request(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            marker = pathlib.Path(tmp) / "request.txt"
+            fake_client.write_text(
+                (
+                    'import json\n'
+                    'import sys\n'
+                    f'open("{marker}", "w").write('
+                    'sys.argv[sys.argv.index("--request") + 1])\n'
+                    'print(json.dumps({"node": "test", "actions": []}))\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                'zle() { :; }\n'
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'BUFFER="show staged files"\n'
+                '_crapsh_tui_widget\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                marker.read_text(encoding="utf-8"),
+                "show staged files",
+            )
 
     def test_zsh_ask_alias_presents_choices_without_executing(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

@@ -503,6 +503,7 @@ python3 /home/jeff/crapsh/crapsh.py tui \
 
 The planner receives:
 
+- active command intent from the current ZLE buffer, when nonempty
 - current directory
 - last command
 - last exit code
@@ -510,6 +511,13 @@ The planner receives:
 - last 10 shell-history entries
 - 40-line tail of the last combined stdout/stderr output
 - latest saved digest
+
+For direct command generation, type a concise intent such as
+`show staged files` and press `Ctrl+G`. The current buffer is primary
+context, while prior command, Git, history, and output context refine the
+suggestions. Selecting an item replaces the buffer; it does not execute the
+command. If the buffer is blank, `Ctrl+G` keeps the existing history-based
+next-action behavior.
 
 The Lemur request shows the animated planning status, then the `fzf` menu
 opens as a separate foreground interaction. The menu has no fixed timeout:

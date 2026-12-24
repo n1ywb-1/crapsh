@@ -3094,15 +3094,23 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
             encoding="utf-8",
             errors="replace",
         )[:1500]
+    request = str(getattr(args, "request", "")).strip()
     system = (
         "You are a concise Unix shell planner. Return ONLY JSON: "
         '{"actions": [{"label": "short label", "cmd": "shell command"}]}. '
         "Include at most 4 likely next actions, with no duplicates, fences, "
         "prose, or explanatory fields."
     )
+    if request:
+        system += (
+            " The active request is primary: translate that concise command "
+            "intent into one or more directly useful shell commands. Use the "
+            "history and output only as supporting context."
+        )
     history = str(getattr(args, "history", "")).strip() or "(none)"
     output_tail = str(getattr(args, "output_tail", "")).strip() or "(none)"
     prompt = (
+        f"active_request: {request or '(none)'}\n"
         f"cwd: {args.cwd}\n"
         f"last_cmd: {args.last_cmd}\n"
         f"exit_code: {args.exit_code}\n"
@@ -3119,6 +3127,7 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
             json_mode=True,
             task="next_actions",
             routing_context={
+                "request": request,
                 "cwd": args.cwd,
                 "last_exit_code": args.exit_code,
                 "history": history,
@@ -3257,6 +3266,7 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("plan", "tui"):
         p = sub.add_parser(name)
         p.add_argument("--cwd", default=".")
+        p.add_argument("--request", default="")
         p.add_argument("--last-cmd", default="")
         p.add_argument("--exit-code", type=int, default=0)
         p.add_argument("--git-status", default="")

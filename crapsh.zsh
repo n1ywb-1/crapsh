@@ -946,6 +946,7 @@ _crapsh_tui_widget() {
   _crapsh_run_spinner "$tui_output" "crapsh: planning" \
     python3 "$CRAPSH_PY" plan \
     --cwd "$PWD" \
+    --request "$BUFFER" \
     --last-cmd "$_CRAPSH_LAST_CMD" \
     --exit-code "$_CRAPSH_LAST_EXIT" \
     --git-status "$git_st" \
