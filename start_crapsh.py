@@ -24,18 +24,29 @@ BUILT_IN = {
     "py": str(ROOT / "crapsh.py"),
     "state_dir": "/tmp/crapsh",
     "ai_sh_mode": "interactive",
-    "t1_url": "http://127.0.0.1:8080",
-    "t1_model": "qwen4-swift-iq4-xs",
-    "t1_timeout": "45",
-    "t1_api": "openai",
-    "t2_url": "http://192.168.2.102:8080",
-    "t2_model": "qwen35-4b-ik",
-    "t2_timeout": "20",
-    "t2_api": "openai",
+    "url": "http://127.0.0.1:8080",
+    "model": "qwen4-swift-iq4-xs",
+    "timeout": "45",
+    "api_mode": "openai",
+    "completion_model": "",
+    "plan_model": "",
+    "summarize_model": "",
+    "fix_model": "",
     "plugin": str(PLUGIN),
     "user_zshrc": str(Path.home() / ".zshrc"),
     "load_user_zshrc": "true",
     "zsh": "/usr/bin/zsh",
+    "tui_key": "^G",
+    "complete_key": "^[[Z",
+    "tui_chord": "^Xg",
+    "complete_chord": "^Xc",
+    "plan_after_command": "false",
+    "sf_after_command": "false",
+    "idle_plan": "false",
+    "idle_timeout": "120",
+    "context_gauge": "true",
+    "context_timeout": "0.3",
+    "context_max": "32768",
 }
 
 ALLOWED_OPTIONS = frozenset(BUILT_IN)
@@ -52,18 +63,29 @@ class LauncherSettings:
     py: Path
     state_dir: Path
     ai_sh_mode: str
-    t1_url: str
-    t1_model: str
-    t1_timeout: float
-    t1_api: str
-    t2_url: str
-    t2_model: str
-    t2_timeout: float
-    t2_api: str
+    url: str
+    model: str
+    timeout: float
+    api_mode: str
+    completion_model: str
+    plan_model: str
+    summarize_model: str
+    fix_model: str
     plugin: Path
     user_zshrc: Path
     load_user_zshrc: bool
     zsh: Path
+    tui_key: str
+    complete_key: str
+    tui_chord: str
+    complete_chord: str
+    plan_after_command: bool
+    sf_after_command: bool
+    idle_plan: bool
+    idle_timeout: int
+    context_gauge: bool
+    context_timeout: float
+    context_max: int
 
 
 def _read_ini(paths: Sequence[Path]) -> configparser.ConfigParser:
@@ -119,6 +141,14 @@ def _effective(
         if value:
             return value
     value = BUILT_IN[key].strip()
+    optional_empty = {
+        "completion_model",
+        "plan_model",
+        "summarize_model",
+        "fix_model",
+    }
+    if key in optional_empty:
+        return value
     if not value:
         raise LauncherError(f"[crapsh] {key} must not be empty")
     return value
@@ -167,41 +197,47 @@ def load_settings(
         getattr(parsed, "ai_sh_mode", None),
         _effective(parser, "ai_sh_mode"),
     ).strip()
-    t1_url = _environment_override(
+    url = _environment_override(
         environment,
-        "CRAPSH_T1_URL",
-        getattr(parsed, "t1_url", None),
-        _effective(parser, "t1_url"),
+        "CRAPSH_URL",
+        getattr(parsed, "url", None),
+        _effective(parser, "url"),
     ).strip()
-    t1_model = _environment_override(
+    model = _environment_override(
         environment,
-        "CRAPSH_T1_MODEL",
-        getattr(parsed, "t1_model", None),
-        _effective(parser, "t1_model"),
+        "CRAPSH_MODEL",
+        getattr(parsed, "model", None),
+        _effective(parser, "model"),
     ).strip()
-    t1_api = _environment_override(
+    api_mode = _environment_override(
         environment,
-        "CRAPSH_T1_API",
-        getattr(parsed, "t1_api", None),
-        _effective(parser, "t1_api"),
+        "CRAPSH_API_MODE",
+        getattr(parsed, "api_mode", None),
+        _effective(parser, "api_mode"),
     ).strip()
-    t2_url = _environment_override(
+    completion_model = _environment_override(
         environment,
-        "CRAPSH_T2_URL",
-        getattr(parsed, "t2_url", None),
-        _effective(parser, "t2_url"),
+        "CRAPSH_COMPLETION_MODEL",
+        getattr(parsed, "completion_model", None),
+        _effective(parser, "completion_model"),
     ).strip()
-    t2_model = _environment_override(
+    plan_model = _environment_override(
         environment,
-        "CRAPSH_T2_MODEL",
-        getattr(parsed, "t2_model", None),
-        _effective(parser, "t2_model"),
+        "CRAPSH_PLAN_MODEL",
+        getattr(parsed, "plan_model", None),
+        _effective(parser, "plan_model"),
     ).strip()
-    t2_api = _environment_override(
+    summarize_model = _environment_override(
         environment,
-        "CRAPSH_T2_API",
-        getattr(parsed, "t2_api", None),
-        _effective(parser, "t2_api"),
+        "CRAPSH_SUMMARIZE_MODEL",
+        getattr(parsed, "summarize_model", None),
+        _effective(parser, "summarize_model"),
+    ).strip()
+    fix_model = _environment_override(
+        environment,
+        "CRAPSH_FIX_MODEL",
+        getattr(parsed, "fix_model", None),
+        _effective(parser, "fix_model"),
     ).strip()
     plugin = Path(
         _environment_override(
@@ -227,39 +263,94 @@ def load_settings(
             _effective(parser, "zsh"),
         )
     ).expanduser().resolve()
+    tui_key = _environment_override(
+        environment,
+        "CRAPSH_TUI_KEY",
+        getattr(parsed, "tui_key", None),
+        _effective(parser, "tui_key"),
+    ).strip()
+    complete_key = _environment_override(
+        environment,
+        "CRAPSH_COMPLETE_KEY",
+        getattr(parsed, "complete_key", None),
+        _effective(parser, "complete_key"),
+    ).strip()
+    tui_chord = _environment_override(
+        environment,
+        "CRAPSH_TUI_CHORD",
+        getattr(parsed, "tui_chord", None),
+        _effective(parser, "tui_chord"),
+    ).strip()
+    complete_chord = _environment_override(
+        environment,
+        "CRAPSH_COMPLETE_CHORD",
+        getattr(parsed, "complete_chord", None),
+        _effective(parser, "complete_chord"),
+    ).strip()
+    plan_after_command_raw = _environment_override(
+        environment,
+        "CRAPSH_PLAN_AFTER_COMMAND",
+        getattr(parsed, "plan_after_command", None),
+        _effective(parser, "plan_after_command"),
+    ).strip().lower()
+    sf_after_command_raw = _environment_override(
+        environment,
+        "CRAPSH_SF_AFTER_COMMAND",
+        getattr(parsed, "sf_after_command", None),
+        _effective(parser, "sf_after_command"),
+    ).strip().lower()
+    idle_plan_raw = _environment_override(
+        environment,
+        "CRAPSH_IDLE_PLAN",
+        getattr(parsed, "idle_plan", None),
+        _effective(parser, "idle_plan"),
+    ).strip().lower()
+    idle_timeout_raw = _environment_override(
+        environment,
+        "CRAPSH_IDLE_TIMEOUT",
+        getattr(parsed, "idle_timeout", None),
+        _effective(parser, "idle_timeout"),
+    ).strip()
+    context_gauge_raw = _environment_override(
+        environment,
+        "CRAPSH_CONTEXT_GAUGE",
+        getattr(parsed, "context_gauge", None),
+        _effective(parser, "context_gauge"),
+    ).strip().lower()
+    context_timeout_raw = _environment_override(
+        environment,
+        "CRAPSH_CONTEXT_TIMEOUT",
+        getattr(parsed, "context_timeout", None),
+        _effective(parser, "context_timeout"),
+    ).strip()
+    context_max_raw = _environment_override(
+        environment,
+        "CRAPSH_CONTEXT_MAX",
+        getattr(parsed, "context_max", None),
+        _effective(parser, "context_max"),
+    ).strip()
 
-    t1_timeout_raw = _environment_override(
+    timeout_raw = _environment_override(
         environment,
-        "CRAPSH_T1_TIMEOUT",
-        getattr(parsed, "t1_timeout", None),
-        _effective(parser, "t1_timeout"),
-    )
-    t2_timeout_raw = _environment_override(
-        environment,
-        "CRAPSH_T2_TIMEOUT",
-        getattr(parsed, "t2_timeout", None),
-        _effective(parser, "t2_timeout"),
+        "CRAPSH_TIMEOUT",
+        getattr(parsed, "timeout", None),
+        _effective(parser, "timeout"),
     )
     try:
-        t1_timeout = float(t1_timeout_raw)
-        t2_timeout = float(t2_timeout_raw)
+        timeout = float(timeout_raw)
     except ValueError as error:
         raise LauncherError(f"invalid timeout: {error}") from error
 
-    if t1_timeout <= 0 or t2_timeout <= 0:
+    if timeout <= 0:
         raise LauncherError("timeouts must be positive")
     if ai_sh_mode not in {"interactive", "agent"}:
         raise LauncherError(
             f"AI_SH_MODE must be interactive or agent: {ai_sh_mode}"
         )
-    if t1_api not in {"ollama", "openai", "auto"}:
-        raise LauncherError(f"invalid CRAPSH_T1_API: {t1_api}")
-    if t2_api not in {"ollama", "openai", "auto"}:
-        raise LauncherError(f"invalid CRAPSH_T2_API: {t2_api}")
-    if not t1_url or not t1_model:
-        raise LauncherError("Tier 1 URL and model must not be empty")
-    if not t2_url or not t2_model:
-        raise LauncherError("Tier 2 URL and model must not be empty")
+    if api_mode not in {"ollama", "openai", "auto"}:
+        raise LauncherError(f"invalid CRAPSH_API_MODE: {api_mode}")
+    if not url or not model:
+        raise LauncherError("Local URL and model must not be empty")
 
     load_user_zshrc = bool(
         getattr(parsed, "no_user_zshrc", False)
@@ -278,22 +369,72 @@ def load_settings(
     if getattr(parsed, "no_user_zshrc", False):
         load_user_zshrc = False
 
+    if plan_after_command_raw not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
+        raise LauncherError(
+            f"invalid CRAPSH_PLAN_AFTER_COMMAND: {plan_after_command_raw}"
+        )
+    if sf_after_command_raw not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
+        raise LauncherError(
+            f"invalid CRAPSH_SF_AFTER_COMMAND: {sf_after_command_raw}"
+        )
+    if idle_plan_raw not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
+        raise LauncherError(
+            f"invalid CRAPSH_IDLE_PLAN: {idle_plan_raw}"
+        )
+    try:
+        idle_timeout = int(idle_timeout_raw)
+    except ValueError as error:
+        raise LauncherError(
+            f"invalid CRAPSH_IDLE_TIMEOUT: {error}"
+        ) from error
+    if idle_timeout <= 0:
+        raise LauncherError("idle timeout must be positive")
+    if context_gauge_raw not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
+        raise LauncherError(
+            f"invalid CRAPSH_CONTEXT_GAUGE: {context_gauge_raw}"
+        )
+    try:
+        context_timeout = float(context_timeout_raw)
+        context_max = int(context_max_raw)
+    except ValueError as error:
+        raise LauncherError(
+            f"invalid context gauge configuration: {error}"
+        ) from error
+    if context_timeout <= 0:
+        raise LauncherError("context timeout must be positive")
+    if context_max <= 0:
+        raise LauncherError("context max must be positive")
+    plan_after_command = plan_after_command_raw in {"1", "true", "yes", "on"}
+    sf_after_command = sf_after_command_raw in {"1", "true", "yes", "on"}
+    idle_plan = idle_plan_raw in {"1", "true", "yes", "on"}
+
     return LauncherSettings(
         py=py,
         state_dir=state_dir,
         ai_sh_mode=ai_sh_mode,
-        t1_url=t1_url,
-        t1_model=t1_model,
-        t1_timeout=t1_timeout,
-        t1_api=t1_api,
-        t2_url=t2_url,
-        t2_model=t2_model,
-        t2_timeout=t2_timeout,
-        t2_api=t2_api,
+        url=url,
+        model=model,
+        timeout=timeout,
+        api_mode=api_mode,
+        completion_model=completion_model,
+        plan_model=plan_model,
+        summarize_model=summarize_model,
+        fix_model=fix_model,
         plugin=plugin,
         user_zshrc=user_zshrc,
         load_user_zshrc=load_user_zshrc,
         zsh=zsh,
+        tui_key=tui_key,
+        complete_key=complete_key,
+        tui_chord=tui_chord,
+        complete_chord=complete_chord,
+        plan_after_command=plan_after_command,
+        sf_after_command=sf_after_command,
+        idle_plan=idle_plan,
+        idle_timeout=idle_timeout,
+        context_gauge=context_gauge_raw in {"1", "true", "yes", "on"},
+        context_timeout=context_timeout,
+        context_max=context_max,
     )
 
 
@@ -301,7 +442,7 @@ def build_environment(
     base_environment: Mapping[str, str] | None = None,
     settings: LauncherSettings | None = None,
 ) -> dict[str, str]:
-    """Build one local crapsh environment, removing Tier 3 variables."""
+    """Build one local crapsh environment and remove legacy cluster variables."""
     if settings is None:
         environment = dict(base_environment or {})
         parser = configparser.ConfigParser(
@@ -317,20 +458,43 @@ def build_environment(
                 _effective(parser, "state_dir")
             ).expanduser().resolve(),
             ai_sh_mode=_effective(parser, "ai_sh_mode"),
-            t1_url=_effective(parser, "t1_url"),
-            t1_model=_effective(parser, "t1_model"),
-            t1_timeout=float(_effective(parser, "t1_timeout")),
-            t1_api=_effective(parser, "t1_api"),
-            t2_url=_effective(parser, "t2_url"),
-            t2_model=_effective(parser, "t2_model"),
-            t2_timeout=float(_effective(parser, "t2_timeout")),
-            t2_api=_effective(parser, "t2_api"),
+            url=_effective(parser, "url"),
+            model=_effective(parser, "model"),
+            timeout=float(_effective(parser, "timeout")),
+            api_mode=_effective(parser, "api_mode"),
+            completion_model=_effective(parser, "completion_model"),
+            plan_model=_effective(parser, "plan_model"),
+            summarize_model=_effective(parser, "summarize_model"),
+            fix_model=_effective(parser, "fix_model"),
             plugin=Path(_effective(parser, "plugin")).expanduser().resolve(),
             user_zshrc=Path(
                 _effective(parser, "user_zshrc")
             ).expanduser().resolve(),
             load_user_zshrc=True,
             zsh=Path(_effective(parser, "zsh")).expanduser().resolve(),
+            tui_key=_effective(parser, "tui_key"),
+            complete_key=_effective(parser, "complete_key"),
+            tui_chord=_effective(parser, "tui_chord"),
+            complete_chord=_effective(parser, "complete_chord"),
+            plan_after_command=_effective(
+                parser,
+                "plan_after_command",
+            ).strip().lower() in {"1", "true", "yes", "on"},
+            sf_after_command=_effective(
+                parser,
+                "sf_after_command",
+            ).strip().lower() in {"1", "true", "yes", "on"},
+            idle_plan=_effective(
+                parser,
+                "idle_plan",
+            ).strip().lower() in {"1", "true", "yes", "on"},
+            idle_timeout=int(_effective(parser, "idle_timeout")),
+            context_gauge=_effective(
+                parser,
+                "context_gauge",
+            ).strip().lower() in {"1", "true", "yes", "on"},
+            context_timeout=float(_effective(parser, "context_timeout")),
+            context_max=int(_effective(parser, "context_max")),
         )
     else:
         environment = dict(base_environment or {})
@@ -340,18 +504,44 @@ def build_environment(
             "CRAPSH_PY": str(settings.py),
             "CRAPSH_STATE_DIR": str(settings.state_dir),
             "AI_SH_MODE": settings.ai_sh_mode,
-            "CRAPSH_API_MODE": "openai",
-            "CRAPSH_T1_URL": settings.t1_url,
-            "CRAPSH_T1_MODEL": settings.t1_model,
-            "CRAPSH_T1_TIMEOUT": str(settings.t1_timeout),
-            "CRAPSH_T1_API": settings.t1_api,
-            "CRAPSH_T2_URL": settings.t2_url,
-            "CRAPSH_T2_MODEL": settings.t2_model,
-            "CRAPSH_T2_TIMEOUT": str(settings.t2_timeout),
-            "CRAPSH_T2_API": settings.t2_api,
+            "CRAPSH_API_MODE": settings.api_mode,
+            "CRAPSH_URL": settings.url,
+            "CRAPSH_MODEL": settings.model,
+            "CRAPSH_TIMEOUT": str(settings.timeout),
+            "CRAPSH_COMPLETION_MODEL": settings.completion_model,
+            "CRAPSH_PLAN_MODEL": settings.plan_model,
+            "CRAPSH_SUMMARIZE_MODEL": settings.summarize_model,
+            "CRAPSH_FIX_MODEL": settings.fix_model,
+            "CRAPSH_TUI_KEY": settings.tui_key,
+            "CRAPSH_COMPLETE_KEY": settings.complete_key,
+            "CRAPSH_TUI_CHORD": settings.tui_chord,
+            "CRAPSH_COMPLETE_CHORD": settings.complete_chord,
+            "CRAPSH_PLAN_AFTER_COMMAND": (
+                "1" if settings.plan_after_command else "0"
+            ),
+            "CRAPSH_SF_AFTER_COMMAND": (
+                "1" if settings.sf_after_command else "0"
+            ),
+            "CRAPSH_IDLE_PLAN": (
+                "1" if settings.idle_plan else "0"
+            ),
+            "CRAPSH_IDLE_TIMEOUT": str(settings.idle_timeout),
+            "CRAPSH_CONTEXT_GAUGE": (
+                "1" if settings.context_gauge else "0"
+            ),
+            "CRAPSH_CONTEXT_TIMEOUT": str(settings.context_timeout),
+            "CRAPSH_CONTEXT_MAX": str(settings.context_max),
         }
     )
     for key in (
+        "CRAPSH_T1_URL",
+        "CRAPSH_T1_MODEL",
+        "CRAPSH_T1_TIMEOUT",
+        "CRAPSH_T1_API",
+        "CRAPSH_T2_URL",
+        "CRAPSH_T2_MODEL",
+        "CRAPSH_T2_TIMEOUT",
+        "CRAPSH_T2_API",
         "CRAPSH_T3A_URL",
         "CRAPSH_T3B_URL",
         "CRAPSH_T3_MODEL",
@@ -398,15 +588,61 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--user-zshrc", type=Path)
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--ai-sh-mode")
-    parser.add_argument("--t1-url")
-    parser.add_argument("--t1-model")
-    parser.add_argument("--t1-api")
-    parser.add_argument("--t1-timeout", type=float)
-    parser.add_argument("--t2-url")
-    parser.add_argument("--t2-model")
-    parser.add_argument("--t2-api")
-    parser.add_argument("--t2-timeout", type=float)
+    parser.add_argument("--url")
+    parser.add_argument("--model")
+    parser.add_argument("--api-mode")
+    parser.add_argument("--timeout", type=float)
+    parser.add_argument("--completion-model")
+    parser.add_argument("--plan-model")
+    parser.add_argument("--summarize-model")
+    parser.add_argument("--fix-model")
     parser.add_argument("--py", type=Path)
+    parser.add_argument("--tui-key")
+    parser.add_argument("--complete-key")
+    parser.add_argument("--tui-chord")
+    parser.add_argument("--complete-chord")
+    planner_group = parser.add_mutually_exclusive_group()
+    planner_group.add_argument(
+        "--plan-after-command",
+        dest="plan_after_command",
+        action="store_true",
+    )
+    planner_group.add_argument(
+        "--no-plan-after-command",
+        dest="plan_after_command",
+        action="store_false",
+    )
+    parser.set_defaults(plan_after_command=None)
+    sf_group = parser.add_mutually_exclusive_group()
+    sf_group.add_argument(
+        "--sf-after-command",
+        dest="sf_after_command",
+        action="store_true",
+    )
+    sf_group.add_argument(
+        "--no-sf-after-command",
+        dest="sf_after_command",
+        action="store_false",
+    )
+    parser.set_defaults(sf_after_command=None)
+    idle_group = parser.add_mutually_exclusive_group()
+    idle_group.add_argument(
+        "--idle-plan",
+        dest="idle_plan",
+        action="store_true",
+    )
+    idle_group.add_argument(
+        "--no-idle-plan",
+        dest="idle_plan",
+        action="store_false",
+    )
+    parser.set_defaults(idle_plan=None)
+    parser.add_argument("--idle-timeout", type=int)
+    parser.add_argument("--context-gauge-on", dest="context_gauge", action="store_true")
+    parser.add_argument("--no-context-gauge", dest="context_gauge", action="store_false")
+    parser.set_defaults(context_gauge=None)
+    parser.add_argument("--context-timeout", type=float)
+    parser.add_argument("--context-max", type=int)
     return parser.parse_args(arguments)
 
 

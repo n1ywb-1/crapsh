@@ -1,4 +1,4 @@
-# crapsh.zsh - Hybrid Zsh + 3-tier Ollama cluster plugin
+# crapsh.zsh - Local Lemur Zsh plugin
 [[ -n "${_CRAPSH_LOADED:-}" ]] && return 0
 typeset -g _CRAPSH_LOADED=1
 
@@ -6,12 +6,25 @@ autoload -U add-zsh-hook
 
 typeset -g CRAPSH_PY="${CRAPSH_PY:-${0:A:h}/crapsh.py}"
 typeset -g CRAPSH_STATE_DIR="${CRAPSH_STATE_DIR:-/tmp/crapsh}"
+typeset -g CRAPSH_TUI_KEY="${CRAPSH_TUI_KEY:-^G}"
+typeset -g CRAPSH_COMPLETE_KEY="${CRAPSH_COMPLETE_KEY:-^[[Z}"
+typeset -g CRAPSH_TUI_CHORD="${CRAPSH_TUI_CHORD:-^Xg}"
+typeset -g CRAPSH_COMPLETE_CHORD="${CRAPSH_COMPLETE_CHORD:-^Xc}"
+typeset -g CRAPSH_PLAN_AFTER_COMMAND="${CRAPSH_PLAN_AFTER_COMMAND:-0}"
+typeset -g CRAPSH_SF_AFTER_COMMAND="${CRAPSH_SF_AFTER_COMMAND:-0}"
+typeset -g CRAPSH_IDLE_PLAN="${CRAPSH_IDLE_PLAN:-0}"
+typeset -g CRAPSH_IDLE_TIMEOUT="${CRAPSH_IDLE_TIMEOUT:-120}"
+typeset -g CRAPSH_CONTEXT_GAUGE="${CRAPSH_CONTEXT_GAUGE:-1}"
+typeset -g CRAPSH_CONTEXT_TIMEOUT="${CRAPSH_CONTEXT_TIMEOUT:-0.3}"
+typeset -g CRAPSH_CONTEXT_MAX="${CRAPSH_CONTEXT_MAX:-32768}"
+typeset -g _CRAPSH_IDLE_PLANNED=0
 typeset -g _CRAPSH_LAST_CMD=""
 typeset -g _CRAPSH_LAST_EXIT=0
 typeset -g _CRAPSH_STDERR_FILE=""
 typeset -g _CRAPSH_OUTPUT_FILE=""
 typeset -g _CRAPSH_STDOUT_FD_SAVED=0
 typeset -g _CRAPSH_STDERR_FD_SAVED=0
+typeset -g _CRAPSH_SPINNER_PID=""
 
 mkdir -p "$CRAPSH_STATE_DIR"
 
@@ -60,6 +73,7 @@ _crapsh_preexec() {
   _CRAPSH_LAST_CMD="$1"
   _CRAPSH_STDERR_FILE=""
   _CRAPSH_OUTPUT_FILE=""
+  _crapsh_idle_cancel
   if _crapsh_should_capture "$1"; then
     _CRAPSH_OUTPUT_FILE="${CRAPSH_STATE_DIR}/output.$$"
     _CRAPSH_STDERR_FILE="${_CRAPSH_OUTPUT_FILE}"
@@ -69,9 +83,100 @@ _crapsh_preexec() {
   fi
 }
 
+_crapsh_sf_after_command() {
+  local exit_code="${1:-0}"
+  case "${CRAPSH_SF_AFTER_COMMAND:-0}" in
+    1|true|yes|on) ;;
+    *) return 0 ;;
+  esac
+  [[ -n "$_CRAPSH_OUTPUT_FILE" && -s "$_CRAPSH_OUTPUT_FILE" ]] || return 0
+
+  local line_count
+  line_count="$(wc -l < "$_CRAPSH_OUTPUT_FILE" 2>/dev/null)"
+  if (( exit_code != 0 )) || (( line_count > 100 )); then
+    _crapsh_spinner_start "crapsh: summarizing..."
+    python3 "$CRAPSH_PY" summarize \
+      --log-file "$_CRAPSH_OUTPUT_FILE" \
+      --threshold 100
+    _crapsh_spinner_stop
+  fi
+}
+
+_crapsh_plan_after_command() {
+  case "${CRAPSH_PLAN_AFTER_COMMAND:-0}" in
+    1|true|yes|on) ;;
+    *) return 0 ;;
+  esac
+  [[ -z "$_CRAPSH_LAST_CMD" ]] && return 0
+
+  local git_st=""
+  git_st="$(git status -s 2>/dev/null | head -n 10)"
+  local history_text=""
+  history_text="$(fc -ln -10 2>/dev/null)"
+  local output_tail=""
+  if [[ -n "$_CRAPSH_OUTPUT_FILE" && -s "$_CRAPSH_OUTPUT_FILE" ]]; then
+    output_tail="$(tail -n 40 "$_CRAPSH_OUTPUT_FILE" 2>/dev/null)"
+  fi
+
+  _crapsh_spinner_start "crapsh: planning..."
+  local plan_json
+  plan_json="$(python3 "$CRAPSH_PY" plan \
+    --cwd "$PWD" \
+    --last-cmd "$_CRAPSH_LAST_CMD" \
+    --exit-code "$_CRAPSH_LAST_EXIT" \
+    --git-status "$git_st" \
+    --history "$history_text" \
+    --output-tail "$output_tail" 2>/dev/null)"
+  _crapsh_spinner_stop
+
+  [[ -n "$plan_json" ]] || return 0
+  print -P "%F{cyan}[crapsh plan]%f"
+  printf "%s" "$plan_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(f"{i}. {a.get(\"label\",\"action\")} :: {a.get(\"cmd\",\"\")}") for i,a in enumerate(d.get("actions",[]),1)]'
+}
+
+_crapsh_idle_cancel() {
+  _CRAPSH_IDLE_PLANNED=0
+  case "${CRAPSH_IDLE_PLAN:-0}" in
+    1|true|yes|on) TMOUT=0 ;;
+    *) TMOUT=0 ;;
+  esac
+}
+
+_crapsh_idle_arm() {
+  _CRAPSH_IDLE_PLANNED=0
+  case "${CRAPSH_IDLE_PLAN:-0}" in
+    1|true|yes|on)
+      TMOUT=$CRAPSH_IDLE_TIMEOUT
+      ;;
+    *) TMOUT=0 ;;
+  esac
+}
+
+_crapsh_idle_plan() {
+  case "${CRAPSH_IDLE_PLAN:-0}" in
+    1|true|yes|on) ;;
+    *) TMOUT=0; return 0 ;;
+  esac
+  [[ -n "${BUFFER:-}" ]] && return 0
+  [[ -n "$_CRAPSH_SPINNER_PID" ]] && return 0
+  (( _CRAPSH_IDLE_PLANNED == 0 )) || return 0
+  _CRAPSH_IDLE_PLANNED=1
+  _crapsh_plan_after_command
+  TMOUT=$CRAPSH_IDLE_TIMEOUT
+}
+
+TRAPALRM() {
+  _crapsh_idle_plan
+}
+
+zle-line-init() {
+  _crapsh_idle_cancel
+}
+
 _crapsh_precmd() {
   local exit_code=$?
   _CRAPSH_LAST_EXIT=$exit_code
+  _crapsh_idle_arm
 
   if (( _CRAPSH_STDERR_FD_SAVED > 0 )); then
     exec 2>&${_CRAPSH_STDERR_FD_SAVED}
@@ -102,6 +207,8 @@ _crapsh_precmd() {
       fi
     fi
   fi
+  _crapsh_sf_after_command "$exit_code"
+  _crapsh_plan_after_command
   _CRAPSH_LAST_CMD=""
 }
 
@@ -116,6 +223,41 @@ sf() {
   return $rc
 }
 
+_crapsh_spinner_start() {
+  local label="${1:-crapsh: working}"
+  zle -R "$label"
+  if [[ -n "$_CRAPSH_SPINNER_PID" ]]; then
+    _crapsh_spinner_stop
+  fi
+  if [[ -r /dev/tty && -w /dev/tty ]]; then
+    (
+      local phase=0
+      while :; do
+        if (( phase % 2 == 0)); then
+          printf '\033[2 q' > /dev/tty
+        else
+          printf '\033[6 q' > /dev/tty
+        fi
+        phase=$((phase + 1))
+        sleep 0.12
+      done
+    ) &
+    _CRAPSH_SPINNER_PID=$!
+  fi
+}
+
+_crapsh_spinner_stop() {
+  if [[ -n "$_CRAPSH_SPINNER_PID" ]]; then
+    kill -TERM "$_CRAPSH_SPINNER_PID" 2>/dev/null
+    wait "$_CRAPSH_SPINNER_PID" 2>/dev/null
+    _CRAPSH_SPINNER_PID=""
+  fi
+  if [[ -w /dev/tty ]]; then
+    printf '\033[0 q' > /dev/tty
+  fi
+  zle -R ""
+}
+
 # ZLE widget: Ctrl+G opens Tier 1 next-action TUI
 _crapsh_tui_widget() {
   local git_st=""
@@ -126,6 +268,7 @@ _crapsh_tui_widget() {
   if [[ -n "$_CRAPSH_OUTPUT_FILE" && -s "$_CRAPSH_OUTPUT_FILE" ]]; then
     output_tail="$(tail -n 40 "$_CRAPSH_OUTPUT_FILE" 2>/dev/null)"
   fi
+  _crapsh_spinner_start "crapsh: planning..."
   local chosen
   chosen="$(python3 "$CRAPSH_PY" tui \
     --cwd "$PWD" \
@@ -135,6 +278,7 @@ _crapsh_tui_widget() {
     --history "$history_text" \
     --output-tail "$output_tail" \
     --force-tui)"
+  _crapsh_spinner_stop
   if [[ -n "$chosen" ]]; then
     BUFFER="$chosen"
     CURSOR=${#BUFFER}
@@ -145,9 +289,10 @@ _crapsh_tui_widget() {
 # ZLE widget: Shift-Tab asks Tier 3 to complete the current buffer
 _crapsh_complete_widget() {
   [[ -z "$BUFFER" ]] && return 0
-  zle -R "crapsh: completing..."
+  _crapsh_spinner_start "crapsh: completing..."
   local completed
   completed="$(python3 "$CRAPSH_PY" complete --cwd "$PWD" --buffer "$BUFFER" 2>/dev/null)"
+  _crapsh_spinner_stop
   if [[ -n "$completed" ]]; then
     if [[ "${AI_SH_MODE:-interactive}" == "agent" ]]; then
       completed="$(printf "%s" "$completed" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("cmd",""))' 2>/dev/null)"
@@ -160,21 +305,61 @@ _crapsh_complete_widget() {
   zle redisplay
 }
 
+# Prompt context gauge
+typeset -g _CRAPSH_RPROMPT="${RPROMPT:-}"
+typeset -g _CRAPSH_CONTEXT_CACHE="${CRAPSH_STATE_DIR}/context.cache"
+
+_crapsh_context_refresh() {
+  case "${CRAPSH_CONTEXT_GAUGE:-1}" in
+    1|true|yes|on) ;;
+    *) return 0 ;;
+  esac
+  (
+    local gauge
+    gauge="$(python3 "$CRAPSH_PY" context \
+      --timeout "$CRAPSH_CONTEXT_TIMEOUT" \
+      --max-context "$CRAPSH_CONTEXT_MAX" 2>/dev/null)"
+    [[ -n "$gauge" ]] || gauge="ctx=--/$CRAPSH_CONTEXT_MAX"
+    local tmp="${_CRAPSH_CONTEXT_CACHE}.$$"
+    printf "%s\n" "$gauge" > "$tmp"
+    mv -f -- "$tmp" "$_CRAPSH_CONTEXT_CACHE"
+  ) &
+}
+
+_crapsh_context_precmd() {
+  case "${CRAPSH_CONTEXT_GAUGE:-1}" in
+    1|true|yes|on) ;;
+    *) RPROMPT=$_CRAPSH_RPROMPT; return 0 ;;
+  esac
+
+  local gauge="ctx=--/$CRAPSH_CONTEXT_MAX"
+  if [[ -s "$_CRAPSH_CONTEXT_CACHE" ]]; then
+    gauge="$(tail -n 1 "$_CRAPSH_CONTEXT_CACHE" 2>/dev/null)"
+  fi
+  if [[ -n "$_CRAPSH_RPROMPT" ]]; then
+    RPROMPT="%F{cyan}${gauge}%f ${_CRAPSH_RPROMPT}"
+  else
+    RPROMPT="%F{cyan}${gauge}%f"
+  fi
+  _crapsh_context_refresh
+}
+
 # Prepend _crapsh_precmd so $? is captured before prompt themes run
 precmd_functions=(_crapsh_precmd ${precmd_functions:#_crapsh_precmd})
+precmd_functions=(_crapsh_context_precmd ${precmd_functions:#_crapsh_context_precmd})
 add-zsh-hook preexec _crapsh_preexec
 
 zle -N _crapsh_tui_widget
 zle -N _crapsh_complete_widget
-bindkey '^G' _crapsh_tui_widget
-bindkey '^[[Z' _crapsh_complete_widget
-bindkey -M main '^[[Z' _crapsh_complete_widget
-bindkey -M emacs '^[[Z' _crapsh_complete_widget
-bindkey -M viins '^[[Z' _crapsh_complete_widget
-bindkey -M vicmd '^[[Z' _crapsh_complete_widget
+bindkey "$CRAPSH_TUI_KEY" _crapsh_tui_widget
+bindkey "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
+bindkey -M main "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
+bindkey -M emacs "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
+bindkey -M viins "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
+bindkey -M vicmd "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
 
 # Reliable key-chord fallbacks for terminals that consume/unbind function keys.
-bindkey -M main '^Xg' _crapsh_tui_widget
-bindkey -M main '^Xc' _crapsh_complete_widget
-bindkey -M emacs '^Xg' _crapsh_tui_widget
-bindkey -M emacs '^Xc' _crapsh_complete_widget
+bindkey -M main "$CRAPSH_TUI_CHORD" _crapsh_tui_widget
+bindkey -M main "$CRAPSH_COMPLETE_CHORD" _crapsh_complete_widget
+bindkey -M emacs "$CRAPSH_TUI_CHORD" _crapsh_tui_widget
+bindkey -M emacs "$CRAPSH_COMPLETE_CHORD" _crapsh_complete_widget

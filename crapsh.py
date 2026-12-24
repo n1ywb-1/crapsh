@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""crapsh - Tiered Ollama cluster router, context firewall, and TUI for Zsh."""
+"""Local Lemur inference client and Zsh shell assistant."""
 
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import dataclasses
 import io
 import json
@@ -15,120 +14,137 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import typing
 import urllib.error
 import urllib.request
 from contextlib import redirect_stdout
 
+
 STATE_DIR = pathlib.Path(os.environ.get("CRAPSH_STATE_DIR", "/tmp/crapsh"))
-RR_FILE = STATE_DIR / "rr_index"
 LAST_LOG = STATE_DIR / "last.log"
 LAST_DIGEST = STATE_DIR / "last.digest"
 
 
 @dataclasses.dataclass(frozen=True)
 class Node:
+    """One local inference endpoint."""
+
     name: str
     url: str
     model: str
     timeout: float
-    api_mode: str = "auto"
+    api_mode: str = "openai"
+    feature_models: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
-@dataclasses.dataclass(frozen=True)
-class ClusterConfig:
-    tier1: tuple[Node, ...]
-    tier2: tuple[Node, ...]
-    tier3: tuple[Node, ...]
-
-
-def load_config() -> ClusterConfig:
-    """Load node topology from environment with sensible cluster defaults."""
-    general_api = os.environ.get("CRAPSH_API_MODE", "auto").strip().lower()
-    return ClusterConfig(
-        tier1=(
-            Node(
-                name="lemur",
-                url=os.environ.get("CRAPSH_T1_URL", "http://lemur:11434"),
-                model=os.environ.get("CRAPSH_T1_MODEL", "qwen3.5:35b-a3b"),
-                timeout=float(os.environ.get("CRAPSH_T1_TIMEOUT", "45.0")),
-                api_mode=os.environ.get(
-                    "CRAPSH_T1_API",
-                    general_api,
-                ).strip().lower(),
-            ),
-        ),
-        tier2=(
-            Node(
-                name="ollama2",
-                url=os.environ.get("CRAPSH_T2_URL", "http://ollama2:11434"),
-                model=os.environ.get("CRAPSH_T2_MODEL", "qwen3.5:4b"),
-                timeout=float(os.environ.get("CRAPSH_T2_TIMEOUT", "20.0")),
-                api_mode=os.environ.get(
-                    "CRAPSH_T2_API",
-                    general_api,
-                ).strip().lower(),
-            ),
-        ),
-        tier3=(),
+def load_config() -> Node:
+    """Load the one local Lemur endpoint and feature-model overrides."""
+    feature_models = {
+        "shell_fix": os.environ.get("CRAPSH_FIX_MODEL", "").strip(),
+        "shell_completion": os.environ.get(
+            "CRAPSH_COMPLETION_MODEL",
+            "",
+        ).strip(),
+        "next_actions": os.environ.get("CRAPSH_PLAN_MODEL", "").strip(),
+        "log_summary": os.environ.get("CRAPSH_SUMMARIZE_MODEL", "").strip(),
+    }
+    general_api = os.environ.get("CRAPSH_API_MODE", "openai").strip().lower()
+    api_mode = os.environ.get("CRAPSH_API_MODE", general_api).strip().lower()
+    if api_mode not in {"openai", "ollama", "auto"}:
+        api_mode = "openai"
+    return Node(
+        name="lemur",
+        url=os.environ.get("CRAPSH_URL", "http://127.0.0.1:8080").rstrip("/"),
+        model=os.environ.get("CRAPSH_MODEL", "qwen4-swift-iq4-xs").strip(),
+        timeout=float(os.environ.get("CRAPSH_TIMEOUT", "45.0")),
+        api_mode=api_mode,
+        feature_models={
+            feature: model
+            for feature, model in feature_models.items()
+            if model
+        },
     )
 
 
 def ensure_state_dir() -> None:
+    """Create the local capture directory with owner-only permissions."""
     STATE_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
     if STATE_DIR.is_dir():
         STATE_DIR.chmod(0o700)
 
 
-def pick_tier3_index(count: int) -> int:
-    if count <= 0:
-        raise ValueError("Tier 3 has no configured nodes")
-    ensure_state_dir()
-    idx = 0
-    if RR_FILE.exists():
-        raw = RR_FILE.read_text(encoding="utf-8").strip()
-        if raw.isdigit():
-            idx = int(raw) % count
-    RR_FILE.write_text(str((idx + 1) % count), encoding="utf-8")
-    return idx
+def model_for_feature(node: Node, task: str) -> str:
+    """Return the feature model or the local endpoint default."""
+    return node.feature_models.get(task, node.model)
 
 
-def ordered_nodes(cfg: ClusterConfig, tier: int) -> list[Node]:
-    """Return nodes starting with the requested tier, falling back cleanly."""
-    t3_list = list(cfg.tier3)
-    if t3_list:
-        start = pick_tier3_index(len(t3_list))
-        t3_list = t3_list[start:] + t3_list[:start]
-    if tier == 1:
-        return list(cfg.tier1) + list(cfg.tier2) + t3_list
-    if tier == 2:
-        return list(cfg.tier2) + t3_list + list(cfg.tier1)
-    return t3_list + list(cfg.tier2) + list(cfg.tier1)
-
-
-def call_ollama(
+def routing_hints(
     node: Node,
-    prompt: str,
-    system: str,
-    json_mode: bool = False,
-) -> str:
-    api_mode = node.api_mode.strip().lower()
-    if api_mode not in {"auto", "ollama", "openai"}:
-        raise ValueError(
-            f"Unsupported API mode for {node.name}: {node.api_mode}"
-        )
-    if api_mode == "openai":
-        return call_openai(node, prompt, system, json_mode=json_mode)
-    if api_mode == "ollama":
-        return call_ollama_api(node, prompt, system, json_mode=json_mode)
+    task: str,
+    routing_context: dict[str, typing.Any] | None,
+) -> dict[str, typing.Any]:
+    """Build future-proxy routing metadata for one local request."""
+    return {
+        "feature": task,
+        "preferred_target": node.name,
+        "preferred_model": model_for_feature(node, task),
+        "local_only": True,
+        "context": routing_context or {},
+    }
 
+
+def parse_kv_cache_tokens(metrics: str) -> int | None:
+    """Parse the llama.cpp KV-cache token gauge."""
+    for line in metrics.splitlines():
+        fields = line.strip().split()
+        if not fields or not fields[0].startswith("llamacpp:kv_cache_tokens"):
+            continue
+        try:
+            used = float(fields[-1])
+        except ValueError:
+            continue
+        if used >= 0:
+            return int(used)
+    return None
+
+
+def cmd_context(node: Node, args: argparse.Namespace) -> int:
+    """Print a compact live Lemur context gauge."""
+    max_context = int(args.max_context)
+    timeout = float(args.timeout)
+    if max_context <= 0:
+        print("ctx=--/--", file=sys.stderr)
+        return 2
+
+    used: int | None = None
+    healthy = False
     try:
-        return call_ollama_api(node, prompt, system, json_mode=json_mode)
-    except urllib.error.HTTPError as exc:
-        if exc.code not in {404, 405}:
-            raise
-        return call_openai(node, prompt, system, json_mode=json_mode)
+        health_url = f"{node.url}/health"
+        with urllib.request.urlopen(health_url, timeout=timeout) as response:
+            health = json.loads(response.read().decode("utf-8"))
+        metrics_url = f"{node.url}/metrics"
+        with urllib.request.urlopen(metrics_url, timeout=timeout) as response:
+            metrics = response.read().decode("utf-8", errors="replace")
+        used = parse_kv_cache_tokens(metrics)
+        healthy = isinstance(health, dict) and health.get("status") == "ok"
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+        ValueError,
+    ):
+        healthy = False
+
+    if not healthy:
+        print(f"ctx=off/{max_context}")
+        return 1
+    if used is None:
+        print(f"ctx=--/{max_context}")
+        return 1
+    used = min(max(used, 0), max_context)
+    print(f"ctx={used}/{max_context}")
+    return 0
 
 
 def call_ollama_api(
@@ -136,27 +152,39 @@ def call_ollama_api(
     prompt: str,
     system: str,
     json_mode: bool = False,
+    task: str = "general",
+    routing_context: dict[str, typing.Any] | None = None,
 ) -> str:
+    """Call the local Ollama-compatible /api/generate endpoint."""
+    hints = routing_hints(node, task, routing_context)
+    model = model_for_feature(node, task)
     payload: dict[str, typing.Any] = {
-        "model": node.model,
+        "model": model,
         "prompt": prompt,
         "system": system,
         "stream": False,
         "options": {"temperature": 0.1},
+        "routing_hints": hints,
     }
     if json_mode:
         payload["format"] = "json"
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
-        f"{node.url.rstrip('/')}/api/generate",
+        f"{node.url}/api/generate",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "X-Crapsh-Feature": task,
+            "X-Crapsh-Preferred-Target": node.name,
+            "X-Crapsh-Preferred-Model": model,
+            "X-Crapsh-Local-Only": "true",
+        },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=node.timeout) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
+    with urllib.request.urlopen(req, timeout=node.timeout) as response:
+        body = json.loads(response.read().decode("utf-8"))
     if not isinstance(body, dict):
-        raise ValueError("Ollama returned a non-object JSON response")
+        raise ValueError("Local Ollama response is not a JSON object")
     return str(body.get("response", "")).strip()
 
 
@@ -165,8 +193,13 @@ def call_openai(
     prompt: str,
     system: str,
     json_mode: bool = False,
+    task: str = "general",
+    routing_context: dict[str, typing.Any] | None = None,
 ) -> str:
+    """Call the local OpenAI-compatible chat-completions endpoint."""
     del json_mode
+    hints = routing_hints(node, task, routing_context)
+    model = model_for_feature(node, task)
     base_url = node.url.rstrip("/")
     endpoint = (
         f"{base_url}/chat/completions"
@@ -174,63 +207,126 @@ def call_openai(
         else f"{base_url}/v1/chat/completions"
     )
     payload: dict[str, typing.Any] = {
-        "model": node.model,
+        "model": model,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ],
         "stream": False,
         "temperature": 0.1,
+        "routing_hints": hints,
     }
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         endpoint,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "X-Crapsh-Feature": task,
+            "X-Crapsh-Preferred-Target": node.name,
+            "X-Crapsh-Preferred-Model": model,
+            "X-Crapsh-Local-Only": "true",
+        },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=node.timeout) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
+    with urllib.request.urlopen(req, timeout=node.timeout) as response:
+        body = json.loads(response.read().decode("utf-8"))
     if not isinstance(body, dict):
-        raise ValueError("OpenAI-compatible response is not a JSON object")
+        raise ValueError("Local OpenAI response is not a JSON object")
     choices = body.get("choices")
     if not isinstance(choices, list) or not choices:
-        raise ValueError("OpenAI-compatible response has no choices")
+        raise ValueError("Local OpenAI response has no choices")
     first = choices[0]
     if not isinstance(first, dict):
-        raise ValueError("OpenAI-compatible choice is not an object")
+        raise ValueError("Local OpenAI choice is not an object")
     message = first.get("message")
     if not isinstance(message, dict):
-        raise ValueError("OpenAI-compatible choice has no message")
+        raise ValueError("Local OpenAI choice has no message")
     content = message.get("content")
     if not isinstance(content, str):
-        raise ValueError("OpenAI-compatible message content is not text")
+        raise ValueError("Local OpenAI message content is not text")
     return content.strip()
 
 
-def generate_with_fallback(
-    cfg: ClusterConfig,
-    tier: int,
+def call_local(
+    node: Node,
     prompt: str,
     system: str,
     json_mode: bool = False,
+    task: str = "general",
+    routing_context: dict[str, typing.Any] | None = None,
+) -> str:
+    """Call the configured local API only."""
+    api_mode = node.api_mode.strip().lower()
+    if api_mode == "ollama":
+        return call_ollama_api(
+            node,
+            prompt,
+            system,
+            json_mode=json_mode,
+            task=task,
+            routing_context=routing_context,
+        )
+    if api_mode == "openai":
+        return call_openai(
+            node,
+            prompt,
+            system,
+            json_mode=json_mode,
+            task=task,
+            routing_context=routing_context,
+        )
+    try:
+        return call_ollama_api(
+            node,
+            prompt,
+            system,
+            json_mode=json_mode,
+            task=task,
+            routing_context=routing_context,
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code not in {404, 405}:
+            raise
+        return call_openai(
+            node,
+            prompt,
+            system,
+            json_mode=json_mode,
+            task=task,
+            routing_context=routing_context,
+        )
+
+
+def generate_local(
+    node: Node,
+    prompt: str,
+    system: str,
+    json_mode: bool = False,
+    task: str = "general",
+    routing_context: dict[str, typing.Any] | None = None,
 ) -> tuple[str, str]:
-    errors: list[str] = []
-    for node in ordered_nodes(cfg, tier):
-        try:
-            return (
-                call_ollama(node, prompt, system, json_mode=json_mode),
-                node.name,
-            )
-        except (
-            urllib.error.URLError,
-            TimeoutError,
-            json.JSONDecodeError,
-            OSError,
-            ValueError,
-        ) as exc:
-            errors.append(f"{node.name}: {exc}")
-    raise RuntimeError("All cluster tiers failed: " + "; ".join(errors))
+    """Generate once from the local Lemur endpoint."""
+    try:
+        result = call_local(
+            node,
+            prompt,
+            system,
+            json_mode=json_mode,
+            task=task,
+            routing_context=routing_context,
+        )
+        return result, node.name
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+        ValueError,
+    ) as exc:
+        raise RuntimeError(
+            f"Local Lemur inference failed: {exc}"
+        ) from exc
 
 
 def parse_json_object(raw: str) -> dict[str, typing.Any]:
@@ -253,7 +349,6 @@ def is_destructive(cmd: str) -> bool:
     lowered = cmd.lower()
     if re.search(r"\bdrop\s+(?:table|database)\b", lowered):
         return True
-
     for separator in re.split(r"(?:&&|\|\||;|\|)", cmd):
         try:
             tokens = shlex.split(separator.strip(), comments=False, posix=True)
@@ -261,7 +356,6 @@ def is_destructive(cmd: str) -> bool:
             continue
         if not tokens:
             continue
-
         executable = pathlib.PurePosixPath(tokens[0]).name.lower()
         arguments = tokens[1:]
         if executable == "rm":
@@ -273,25 +367,27 @@ def is_destructive(cmd: str) -> bool:
             if "r" in option_text or "f" in option_text:
                 return True
         if executable == "git":
-            if "reset" in arguments:
-                if "--hard" in arguments:
-                    return True
-            if "clean" in arguments:
-                for argument in arguments:
-                    if argument.startswith("-") and "f" in argument.lstrip("-").lower():
-                        return True
-        if executable == "find":
-            if "-delete" in arguments:
+            if "reset" in arguments and "--hard" in arguments:
                 return True
+            if "clean" in arguments:
+                if any(
+                    argument.startswith("-")
+                    and "f" in argument.lstrip("-").lower()
+                    for argument in arguments
+                ):
+                    return True
+        if executable == "find" and "-delete" in arguments:
+            return True
         if executable == "chmod":
             if any(
                 argument in {"-r", "--recursive"}
                 or argument.startswith("--recursive")
+                or (
+                    argument.startswith("-")
+                    and "r" in argument.lstrip("-").lower()
+                )
                 for argument in arguments
             ):
-                return True
-            if any(argument.startswith("-") and "r" in argument.lstrip("-").lower()
-                   for argument in arguments):
                 return True
         if executable == "dd":
             return True
@@ -313,7 +409,7 @@ def chunk_lines(lines: list[str], chunk_size: int = 80) -> list[str]:
     ]
 
 
-def cmd_fix(cfg: ClusterConfig, args: argparse.Namespace) -> int:
+def cmd_fix(node: Node, args: argparse.Namespace) -> int:
     stderr_text = ""
     if args.stderr_file and pathlib.Path(args.stderr_file).exists():
         raw_lines = pathlib.Path(args.stderr_file).read_text(
@@ -322,7 +418,6 @@ def cmd_fix(cfg: ClusterConfig, args: argparse.Namespace) -> int:
         ).splitlines()
         stderr_text = "\n".join(raw_lines[-args.max_lines :])
 
-    tier = 3 if args.exit_code == 127 or len(stderr_text) < 200 else 2
     system = (
         "You are a Unix shell diagnostician. Return ONLY JSON: "
         '{"cmd": "fixed command", "reason": "short reason"}.'
@@ -333,12 +428,17 @@ def cmd_fix(cfg: ClusterConfig, args: argparse.Namespace) -> int:
         f"Stderr:\n{stderr_text}"
     )
     try:
-        raw, node_name = generate_with_fallback(
-            cfg,
-            tier,
+        raw, node_name = generate_local(
+            node,
             prompt,
             system,
             json_mode=True,
+            task="shell_fix",
+            routing_context={
+                "cwd": os.getcwd(),
+                "exit_code": args.exit_code,
+                "output_tail": stderr_text,
+            },
         )
         parsed = parse_json_object(raw)
         suggestion = str(parsed.get("cmd", "")).strip()
@@ -366,19 +466,23 @@ def cmd_fix(cfg: ClusterConfig, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_complete(cfg: ClusterConfig, args: argparse.Namespace) -> int:
+def cmd_complete(node: Node, args: argparse.Namespace) -> int:
     system = (
         "Complete the partial Unix shell command. "
         "Output ONLY the completed command line, nothing else."
     )
     prompt = f"cwd: {args.cwd}\npartial: {args.buffer}"
     try:
-        raw, node_name = generate_with_fallback(
-            cfg,
-            3,
+        raw, node_name = generate_local(
+            node,
             prompt,
             system,
             json_mode=False,
+            task="shell_completion",
+            routing_context={
+                "cwd": args.cwd,
+                "partial_command": args.buffer,
+            },
         )
     except Exception as exc:
         if agent_mode():
@@ -411,7 +515,7 @@ def cmd_complete(cfg: ClusterConfig, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_summarize(cfg: ClusterConfig, args: argparse.Namespace) -> int:
+def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
     ensure_state_dir()
     log_path = pathlib.Path(args.log_file)
     if not log_path.exists():
@@ -428,56 +532,24 @@ def cmd_summarize(cfg: ClusterConfig, args: argparse.Namespace) -> int:
         print(digest)
         return 0
 
-    chunks = chunk_lines(lines, chunk_size=80)
-    map_system = (
-        "Extract ONLY errors, warnings, and key status lines "
-        "in <= 5 short bullet lines."
+    system = (
+        "Produce a crisp 5-10 line engineering digest of this build/test "
+        "log. State pass/fail, top errors with file:line if present, "
+        "and nothing else."
     )
-    map_nodes = (
-        list(cfg.tier3)
-        if cfg.tier3
-        else list(cfg.tier2)
-        if cfg.tier2
-        else list(cfg.tier1)
-    )
-    if not map_nodes:
-        print(
-            f"[crapsh] No cluster nodes are available; "
-            f"raw log retained at {log_path}",
-            file=sys.stderr,
-        )
-        return 1
-
-    def summarize_chunk(item: tuple[int, str]) -> str:
-        idx, text = item
-        node = map_nodes[idx % len(map_nodes)]
-        try:
-            return call_ollama(
-                node,
-                f"Log chunk {idx + 1}:\n{text}",
-                map_system,
-            )
-        except Exception:
-            tail = "\n".join(text.splitlines()[-10:])
-            return f"[chunk {idx + 1} raw tail]\n{tail}"
-
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=max(1, len(map_nodes))
-    ) as pool:
-        partials = list(pool.map(summarize_chunk, enumerate(chunks)))
-
-    reduce_system = (
-        "Produce a crisp 5-10 line engineering digest of these "
-        "build/test log summaries. State pass/fail, top errors "
-        "with file:line if present, and nothing else."
-    )
+    prompt = "\n".join(lines[-500:])
     try:
-        digest, node_name = generate_with_fallback(
-            cfg,
-            2,
-            "\n\n".join(partials),
-            reduce_system,
+        digest, node_name = generate_local(
+            node,
+            prompt,
+            system,
             json_mode=False,
+            task="log_summary",
+            routing_context={
+                "cwd": str(log_path.parent),
+                "line_count": len(lines),
+                "log_file": str(log_path),
+            },
         )
     except Exception as exc:
         print(f"[crapsh] Summarization failed: {exc}", file=sys.stderr)
@@ -507,7 +579,7 @@ def clean_plan_actions(actions: object) -> list[dict[str, str]]:
     return cleaned
 
 
-def cmd_plan(cfg: ClusterConfig, args: argparse.Namespace) -> int:
+def cmd_plan(node: Node, args: argparse.Namespace) -> int:
     digest = ""
     if LAST_DIGEST.exists():
         digest = LAST_DIGEST.read_text(
@@ -531,12 +603,19 @@ def cmd_plan(cfg: ClusterConfig, args: argparse.Namespace) -> int:
         f"last_digest:\n{digest}"
     )
     try:
-        raw, node_name = generate_with_fallback(
-            cfg,
-            1,
+        raw, node_name = generate_local(
+            node,
             prompt,
             system,
             json_mode=True,
+            task="next_actions",
+            routing_context={
+                "cwd": args.cwd,
+                "last_exit_code": args.exit_code,
+                "history": history,
+                "output_tail": output_tail,
+                "git_status": args.git_status,
+            },
         )
         parsed = parse_json_object(raw)
         actions = clean_plan_actions(parsed.get("actions", []))
@@ -556,19 +635,19 @@ def cmd_plan(cfg: ClusterConfig, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_tui(cfg: ClusterConfig, args: argparse.Namespace) -> int:
+def cmd_tui(node: Node, args: argparse.Namespace) -> int:
     if agent_mode():
-        return cmd_plan(cfg, args)
+        return cmd_plan(node, args)
     if (
         not getattr(args, "force_tui", False)
         and not sys.stdin.isatty()
     ):
-        return cmd_plan(cfg, args)
+        return cmd_plan(node, args)
 
     ns = argparse.Namespace(**vars(args))
     buffer = io.StringIO()
     with redirect_stdout(buffer):
-        plan_rc = cmd_plan(cfg, ns)
+        plan_rc = cmd_plan(node, ns)
     try:
         data = json.loads(buffer.getvalue())
     except json.JSONDecodeError as exc:
@@ -648,6 +727,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum.add_argument("--log-file", required=True)
     p_sum.add_argument("--threshold", type=int, default=100)
 
+    p_context = sub.add_parser("context")
+    p_context.add_argument("--timeout", type=float, default=0.3)
+    p_context.add_argument("--max-context", type=int, default=32768)
+
     for name in ("plan", "tui"):
         p = sub.add_parser(name)
         p.add_argument("--cwd", default=".")
@@ -667,17 +750,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    cfg = load_config()
+    node = load_config()
     if args.subcmd == "fix":
-        return cmd_fix(cfg, args)
+        return cmd_fix(node, args)
     if args.subcmd == "complete":
-        return cmd_complete(cfg, args)
+        return cmd_complete(node, args)
     if args.subcmd == "summarize":
-        return cmd_summarize(cfg, args)
+        return cmd_summarize(node, args)
     if args.subcmd == "plan":
-        return cmd_plan(cfg, args)
+        return cmd_plan(node, args)
     if args.subcmd == "tui":
-        return cmd_tui(cfg, args)
+        return cmd_tui(node, args)
+    if args.subcmd == "context":
+        return cmd_context(node, args)
     return 2
 
 
