@@ -34,6 +34,7 @@ mkdir -p "$CRAPSH_STATE_DIR"
 # Commands we never capture: interactive, privileged, remote, or interpreter-heavy.
 typeset -ga CRAPSH_DENYLIST=(
   vim nano nvim vi emacs pico less more most man
+  plan ask model
   top htop btop iotop glances watch
   screen tmux crontab
   sudo su doas pkexec visudo passwd chage
@@ -75,17 +76,16 @@ _crapsh_should_capture() {
 _crapsh_preexec() {
   local command_text="${1:-}"
   [[ -n "${command_text//[[:space:]]/}" ]] || return 0
+  _crapsh_should_capture "$command_text" || return 0
   _CRAPSH_LAST_CMD="$1"
   _CRAPSH_STDERR_FILE=""
   _CRAPSH_OUTPUT_FILE=""
   _crapsh_idle_cancel
-  if _crapsh_should_capture "$1"; then
-    _CRAPSH_OUTPUT_FILE="${CRAPSH_STATE_DIR}/output.$$"
-    _CRAPSH_STDERR_FILE="${_CRAPSH_OUTPUT_FILE}"
-    exec {_CRAPSH_STDOUT_FD_SAVED}>&1
-    exec {_CRAPSH_STDERR_FD_SAVED}>&2
-    exec > >(tee "$_CRAPSH_OUTPUT_FILE" >&${_CRAPSH_STDOUT_FD_SAVED}) 2>&1
-  fi
+  _CRAPSH_OUTPUT_FILE="${CRAPSH_STATE_DIR}/output.$$"
+  _CRAPSH_STDERR_FILE="${_CRAPSH_OUTPUT_FILE}"
+  exec {_CRAPSH_STDOUT_FD_SAVED}>&1
+  exec {_CRAPSH_STDERR_FD_SAVED}>&2
+  exec > >(tee "$_CRAPSH_OUTPUT_FILE" >&${_CRAPSH_STDOUT_FD_SAVED}) 2>&1
 }
 
 _crapsh_sf_after_command() {

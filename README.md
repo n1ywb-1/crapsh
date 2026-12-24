@@ -206,6 +206,11 @@ setup that prevents raw SGR mouse sequences from entering the buffers. The
 two panes remain vertically split and rebalance on resize; shortcut help stays
 visible in the natural-language pane title.
 
+The interactive `plan`, `ask`, and `model` commands bypass crapsh output
+capture entirely. This keeps Neovim/fzf attached to the real terminal and
+prevents automatic post-command inference from treating the TUI invocation as
+an ordinary shell command.
+
 Saved scripts and approved temporary runs use Zsh. An `F2` run requires
 explicit confirmation. Run/save are blocked until every nonblank line has a
 current successful translation.

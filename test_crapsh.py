@@ -1326,6 +1326,28 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("--initial # list files", proc.stdout)
         self.assertIn(f"--cwd {tmp}", proc.stdout)
 
+    def test_interactive_tuis_are_not_captured(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        code = (
+            f'source "{zsh_file}"\n'
+            '_CRAPSH_LAST_CMD="git status"\n'
+            'for command in plan ask model; do\n'
+            '  _CRAPSH_OUTPUT_FILE=""\n'
+            '  _crapsh_preexec "$command"\n'
+            '  printf "%s:%s:%s\\n" "$command" '
+            '"$_CRAPSH_OUTPUT_FILE" "$_CRAPSH_LAST_CMD"\n'
+            'done\n'
+        )
+        proc = subprocess.run(
+            ["zsh", "-f", "-c", code],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("plan::git status\n", proc.stdout)
+        self.assertIn("ask::git status\n", proc.stdout)
+        self.assertIn("model::git status\n", proc.stdout)
+
     def test_zsh_inference_can_be_cancelled_explicitly(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         source_text = zsh_file.read_text(encoding="utf-8")
