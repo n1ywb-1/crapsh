@@ -11,8 +11,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      CRAPSH_MEMORY: "0"
     steps:
       - name: Check out source
         uses: actions/checkout@v4

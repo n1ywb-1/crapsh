@@ -601,13 +601,16 @@ class TestMemoryCli(unittest.TestCase):
     def test_crapvim_uses_memory_retrieval_and_completed_turn_capture(
         self,
     ) -> None:
-        source = (
-            pathlib.Path(__file__).parents[1]
+        ai_plugin = (
+            pathlib.Path(__file__).resolve().parents[1]
             / "crapvim"
             / "lua"
             / "plugins"
             / "ai-local.lua"
-        ).read_text(encoding="utf-8")
+        )
+        if not ai_plugin.is_file():
+            self.skipTest("Crapvim sibling checkout is unavailable")
+        source = ai_plugin.read_text(encoding="utf-8")
         self.assertIn("retrieve_memory(messages)", source)
         self.assertIn('role = "system"', source)
         self.assertIn('"memory",\n    "search"', source)

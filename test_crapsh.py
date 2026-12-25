@@ -2894,6 +2894,11 @@ class TestCrapshUnit(unittest.TestCase):
         nvim = shutil.which("nvim")
         if nvim is None:
             self.skipTest("Neovim is unavailable")
+        if os.environ.get("GITHUB_ACTIONS") == "1":
+            self.skipTest(
+                "Interactive planner PTY smoke is unavailable "
+                "on GitHub-hosted runners"
+            )
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = pathlib.Path(tmp)
             _, files = planui.create_session(
