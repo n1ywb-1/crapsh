@@ -442,6 +442,9 @@ class TestAutopilotPolicy(unittest.TestCase):
                 "--no-autopilot-reasoning",
                 "--autopilot-max-tokens",
                 "1024",
+                "--no-autopilot-backup",
+                "--autopilot-backup-dir",
+                "/tmp/crapsh-custom-backups",
                 "--autopilot-key",
                 "^Xq",
             ]
@@ -463,6 +466,18 @@ class TestAutopilotPolicy(unittest.TestCase):
         self.assertEqual(
             environment["CRAPSH_AUTOPILOT_MAX_TOKENS"],
             "1024",
+        )
+        self.assertEqual(
+            defaults["CRAPSH_AUTOPILOT_BACKUP"],
+            "1",
+        )
+        self.assertTrue(
+            environment["CRAPSH_AUTOPILOT_BACKUP_DIR"].startswith("/")
+        )
+        self.assertEqual(environment["CRAPSH_AUTOPILOT_BACKUP"], "0")
+        self.assertEqual(
+            environment["CRAPSH_AUTOPILOT_BACKUP_DIR"],
+            "/tmp/crapsh-custom-backups",
         )
         self.assertEqual(environment["CRAPSH_AUTOPILOT_KEY"], "^Xq")
 
@@ -505,6 +520,157 @@ class TestAutopilotSandbox(unittest.TestCase):
                         bwrap=pathlib.Path("/missing/bwrap"),
                     )
             run.assert_not_called()
+
+    def test_workspace_backup_preserves_dirty_and_untracked_files(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "source"
+            backups = root / "backups"
+            source.mkdir()
+            subprocess.run(
+                ["/usr/bin/git", "init", str(source)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                [
+                    "/usr/bin/git",
+                    "-C",
+                    str(source),
+                    "config",
+                    "user.email",
+                    "test@example.invalid",
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "/usr/bin/git",
+                    "-C",
+                    str(source),
+                    "config",
+                    "user.name",
+                    "Test User",
+                ],
+                check=True,
+            )
+            tracked = source / "tracked.txt"
+            tracked.write_text("before\n", encoding="utf-8")
+            subprocess.run(
+                ["/usr/bin/git", "-C", str(source), "add", "."],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "/usr/bin/git",
+                    "-C",
+                    str(source),
+                    "commit",
+                    "-m",
+                    "initial",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            tracked.write_text("after\n", encoding="utf-8")
+            (source / "untracked.txt").write_text(
+                "private workspace data\n",
+                encoding="utf-8",
+            )
+
+            result = autopilot.create_workspace_backup(
+                workspace=source,
+                backup_root=backups,
+            )
+
+            backup = result.path
+            self.assertTrue((backup / ".git").is_dir())
+            self.assertEqual(
+                (backup / "tracked.txt").read_text(encoding="utf-8"),
+                "after\n",
+            )
+            self.assertEqual(
+                (backup / "untracked.txt").read_text(encoding="utf-8"),
+                "private workspace data\n",
+            )
+            status = subprocess.run(
+                [
+                    "/usr/bin/git",
+                    "-C",
+                    str(backup),
+                    "status",
+                    "--short",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(" M tracked.txt", status.stdout)
+            self.assertIn("?? untracked.txt", status.stdout)
+            self.assertEqual(
+                backups.stat().st_mode & 0o777,
+                0o700,
+            )
+
+    def test_workspace_backup_rejects_destination_inside_workspace(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = pathlib.Path(tmp) / "project"
+            workspace.mkdir()
+            with self.assertRaises(autopilot.BackupError):
+                autopilot.create_workspace_backup(
+                    workspace=workspace,
+                    backup_root=workspace / "backups",
+                )
+
+    def test_workspace_change_report_compares_backup_to_current_files(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            (workspace / "modified.txt").write_text(
+                "before\n",
+                encoding="utf-8",
+            )
+            (workspace / "removed.txt").write_text(
+                "remove\n",
+                encoding="utf-8",
+            )
+            backup = autopilot.create_workspace_backup(
+                workspace=workspace,
+                backup_root=root / "backups",
+            )
+            (workspace / "modified.txt").write_text(
+                "after\n",
+                encoding="utf-8",
+            )
+            (workspace / "removed.txt").unlink()
+            (workspace / "added.txt").write_text(
+                "added\n",
+                encoding="utf-8",
+            )
+            report = autopilot.create_change_report(
+                workspace=workspace,
+                backup=backup.path,
+            )
+            self.assertEqual(report.added, ("added.txt",))
+            self.assertEqual(report.modified, ("modified.txt",))
+            self.assertEqual(report.removed, ("removed.txt",))
+            self.assertTrue(report.path.is_file())
+            report_payload = json.loads(
+                report.path.read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                report_payload["modified"],
+                ["modified.txt"],
+            )
 
     def test_workspace_must_not_contain_the_home_directory(self) -> None:
         with mock.patch("autopilot.subprocess.run") as run:
@@ -573,6 +739,24 @@ class TestAutopilotSandbox(unittest.TestCase):
         )
         self.assertEqual(args.subcmd, "autopilot-run")
         self.assertEqual(args.script_file, pathlib.Path("step.zsh"))
+
+    def test_crapsh_parser_exposes_backup_and_report_commands(
+        self,
+    ) -> None:
+        backup = crapsh.build_parser().parse_args(
+            ["autopilot-backup", "--cwd", "."]
+        )
+        report = crapsh.build_parser().parse_args(
+            [
+                "autopilot-report",
+                "--cwd",
+                ".",
+                "--backup",
+                "/tmp/backup",
+            ]
+        )
+        self.assertEqual(backup.subcmd, "autopilot-backup")
+        self.assertEqual(report.subcmd, "autopilot-report")
 
     def test_crapsh_parser_exposes_autopilot_next(self) -> None:
         args = crapsh.build_parser().parse_args(
@@ -722,6 +906,114 @@ class TestAutopilotSandbox(unittest.TestCase):
         self.assertIn("autopilot: function", proc.stdout)
         self.assertIn("_crapsh_autopilot_widget", proc.stdout)
 
+    def test_zsh_autopilot_creates_backup_and_prints_end_report(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fake_client = root / "fake_crapsh.py"
+            backup_marker = root / "backup-called"
+            report_marker = root / "report-called"
+            backup_path = root / "snapshot"
+            fake_client.write_text(
+                textwrap.dedent(
+                    f"""\
+                    import json
+                    import pathlib
+                    import sys
+
+                    if sys.argv[1] == "autopilot-backup":
+                        pathlib.Path({str(backup_marker)!r}).write_text("yes")
+                        print(json.dumps({{
+                            "path": {str(backup_path)!r},
+                            "repository": True,
+                        }}))
+                    elif sys.argv[1] == "autopilot-next":
+                        print(json.dumps({{
+                            "status": "done",
+                            "reason": "No changes needed",
+                        }}))
+                    elif sys.argv[1] == "autopilot-report":
+                        pathlib.Path({str(report_marker)!r}).write_text("yes")
+                        print(json.dumps({{
+                            "path": {str(root / "report.json")!r},
+                            "added": ["new.txt"],
+                            "modified": ["changed.txt"],
+                            "removed": [],
+                        }}))
+                    """
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{root}"\n'
+                f'CRAPSH_AUTOPILOT_BACKUP_DIR="{root / "backups"}"\n'
+                "CRAPSH_AUTOPILOT_DELAY=0\n"
+                'autopilot "inspect changes"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+                cwd=tmp,
+            )
+            backup_called = backup_marker.exists()
+            report_called = report_marker.exists()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(
+            backup_called,
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        self.assertTrue(
+            report_called,
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        self.assertIn("Backup:", proc.stdout)
+        self.assertIn("Changes: added=1  modified=1  removed=0", proc.stdout)
+        self.assertIn("added: new.txt", proc.stdout)
+
+    def test_zsh_autopilot_stops_when_backup_fails(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fake_client = root / "fake_crapsh.py"
+            planned = root / "planned"
+            fake_client.write_text(
+                textwrap.dedent(
+                    f"""\
+                    import pathlib
+                    import sys
+
+                    if sys.argv[1] == "autopilot-backup":
+                        print("backup unavailable")
+                        raise SystemExit(1)
+                    if sys.argv[1] == "autopilot-next":
+                        pathlib.Path({str(planned)!r}).write_text("yes")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{root}"\n'
+                f'CRAPSH_AUTOPILOT_BACKUP_DIR="{root / "backups"}"\n'
+                'autopilot "inspect changes"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+                cwd=tmp,
+            )
+            planned_called = planned.exists()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(planned_called)
+        self.assertIn("Workspace backup failed", proc.stderr)
+
     def test_zsh_autopilot_executes_only_ready_actions_through_sf(
         self,
     ) -> None:
@@ -782,6 +1074,7 @@ class TestAutopilotSandbox(unittest.TestCase):
                 f'source "{zsh_file}"\n'
                 f'CRAPSH_PY="{fake_client}"\n'
                 f'CRAPSH_STATE_DIR="{root}"\n'
+                "CRAPSH_AUTOPILOT_BACKUP=0\n"
                 "CRAPSH_AUTOPILOT_DELAY=0\n"
                 "CRAPSH_AUTOPILOT_MAX_STEPS=5\n"
                 'autopilot "verify harmless operation"\n'
@@ -838,6 +1131,7 @@ class TestAutopilotSandbox(unittest.TestCase):
                 f'source "{zsh_file}"\n'
                 f'CRAPSH_PY="{fake_client}"\n'
                 f'CRAPSH_STATE_DIR="{root}"\n'
+                "CRAPSH_AUTOPILOT_BACKUP=0\n"
                 "CRAPSH_AUTOPILOT_DELAY=0\n"
                 "CRAPSH_AUTOPILOT_MAX_STEPS=10\n"
                 "CRAPSH_AUTOPILOT_MAX_FAILURES=3\n"
@@ -900,6 +1194,7 @@ class TestAutopilotSandbox(unittest.TestCase):
                 f'source "{zsh_file}"\n'
                 f'CRAPSH_PY="{fake_client}"\n'
                 f'CRAPSH_STATE_DIR="{root}"\n'
+                "CRAPSH_AUTOPILOT_BACKUP=0\n"
                 "CRAPSH_AUTOPILOT_DELAY=0\n"
                 "CRAPSH_AUTOPILOT_MAX_STEPS=10\n"
                 "CRAPSH_AUTOPILOT_MAX_FAILURES=3\n"
@@ -1005,6 +1300,7 @@ class TestAutopilotSandbox(unittest.TestCase):
                 f'source "{zsh_file}"\n'
                 f'CRAPSH_PY="{fake_client}"\n'
                 f'CRAPSH_STATE_DIR="{root}"\n'
+                "CRAPSH_AUTOPILOT_BACKUP=0\n"
                 "CRAPSH_AUTOPILOT_DELAY=0\n"
                 f'autopilot --script "{script}"\n'
             )

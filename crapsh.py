@@ -46,6 +46,9 @@ MENU_CANDIDATE_LIMIT = 4
 MENU_DEFAULT_MAX_TOKENS = 512
 AUTOPILOT_SCRIPT_MAX_BYTES = 200000
 AUTOPILOT_DEFAULT_MAX_TOKENS = 1024
+AUTOPILOT_DEFAULT_BACKUP_DIR = (
+    pathlib.Path.home() / ".local/state/crapsh/autopilot-backups"
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3305,6 +3308,54 @@ def cmd_autopilot_run(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_autopilot_backup(args: argparse.Namespace) -> int:
+    """Create the owner-private pre-run workspace backup."""
+    import autopilot
+
+    try:
+        result = autopilot.create_workspace_backup(
+            workspace=pathlib.Path(args.cwd),
+            backup_root=pathlib.Path(args.backup_dir),
+        )
+    except autopilot.BackupError as error:
+        print(f"[crapsh] {error}", file=sys.stderr)
+        return 1
+    print(
+        json.dumps(
+            {
+                "path": str(result.path),
+                "repository": result.repository,
+            }
+        )
+    )
+    return 0
+
+
+def cmd_autopilot_report(args: argparse.Namespace) -> int:
+    """Print and persist one post-run workspace change report."""
+    import autopilot
+
+    try:
+        report = autopilot.create_change_report(
+            workspace=pathlib.Path(args.cwd),
+            backup=pathlib.Path(args.backup),
+        )
+    except autopilot.BackupError as error:
+        print(f"[crapsh] {error}", file=sys.stderr)
+        return 1
+    print(
+        json.dumps(
+            {
+                "path": str(report.path),
+                "added": list(report.added),
+                "modified": list(report.modified),
+                "removed": list(report.removed),
+            }
+        )
+    )
+    return 0
+
+
 def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
     """Predict, validate, and risk-check one autopilot action."""
     import autopilot
@@ -3543,6 +3594,20 @@ def build_parser() -> argparse.ArgumentParser:
         type=pathlib.Path,
         default=pathlib.Path("/usr/bin/zsh"),
     )
+    p_autopilot_backup = sub.add_parser("autopilot-backup")
+    p_autopilot_backup.add_argument("--cwd", required=True)
+    p_autopilot_backup.add_argument(
+        "--backup-dir",
+        type=pathlib.Path,
+        default=AUTOPILOT_DEFAULT_BACKUP_DIR,
+    )
+    p_autopilot_report = sub.add_parser("autopilot-report")
+    p_autopilot_report.add_argument("--cwd", required=True)
+    p_autopilot_report.add_argument(
+        "--backup",
+        type=pathlib.Path,
+        required=True,
+    )
     p_autopilot_next = sub.add_parser("autopilot-next")
     p_autopilot_next.add_argument("--cwd", required=True)
     p_autopilot_next.add_argument("--goal", required=True)
@@ -3656,6 +3721,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.subcmd == "autopilot-run":
         return cmd_autopilot_run(args)
+    if args.subcmd == "autopilot-backup":
+        return cmd_autopilot_backup(args)
+    if args.subcmd == "autopilot-report":
+        return cmd_autopilot_report(args)
     try:
         node = load_config()
     except ValueError as error:

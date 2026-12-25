@@ -66,6 +66,8 @@ autopilot_max_failures = 3
 autopilot_risk_threshold = 0.75
 autopilot_reasoning = true
 autopilot_max_tokens = 1024
+autopilot_backup = true
+autopilot_backup_dir = /home/jeff/.local/state/crapsh/autopilot-backups
 autopilot_key = ^Xa
 plan_after_command = false
 sf_after_command = false
@@ -110,6 +112,8 @@ export CRAPSH_AUTOPILOT_MAX_FAILURES=3
 export CRAPSH_AUTOPILOT_RISK_THRESHOLD=0.75
 export CRAPSH_AUTOPILOT_REASONING=1
 export CRAPSH_AUTOPILOT_MAX_TOKENS=1024
+export CRAPSH_AUTOPILOT_BACKUP=1
+export CRAPSH_AUTOPILOT_BACKUP_DIR=~/.local/state/crapsh/autopilot-backups
 export CRAPSH_AUTOPILOT_KEY='^Xa'
 ```
 
@@ -139,6 +143,9 @@ hidden reasoning and final JSON output to 1024 tokens per step by default.
 Only the final JSON action is retained; hidden `reasoning_content` is never
 fed into the next prompt, so it consumes temporary per-request KV capacity but
 does not accumulate as autopilot conversation history.
+`CRAPSH_AUTOPILOT_BACKUP` enables the default pre-run workspace backup and
+`CRAPSH_AUTOPILOT_BACKUP_DIR` selects its owner-private durable location.
+Backups are retained until explicitly removed.
 
 Set `CRAPSH_SUMMARIZE_MODEL` or another feature override only to an exact
 lifecycle alias that is already loaded and verified. Aion is a separate
@@ -170,7 +177,9 @@ python3 /home/jeff/crapsh/start_crapsh.py \
   --autopilot-delay 5 \
   --autopilot-max-steps 50 \
   --autopilot-reasoning \
-  --autopilot-max-tokens 1024
+  --autopilot-max-tokens 1024 \
+  --autopilot-backup \
+  --autopilot-backup-dir ~/.local/state/crapsh/autopilot-backups
 ```
 
 ## Features
@@ -548,6 +557,20 @@ Start an explicit foreground agent loop with a goal:
 autopilot "make the focused parser tests pass"
 ```
 
+Autopilot backs up the complete current workspace before its first model call.
+For a Git repository, it creates an independent local clone without hardlinks,
+initializes the clone's index from `HEAD`, and copies the current tracked,
+modified, ignored, and untracked files over the checked-out contents. This
+preserves a standalone recovery copy even when the original is a submodule or
+linked worktree. If backup creation fails, autopilot starts no model request
+and executes no action.
+
+The backup directory is mode `0700`. The default is
+`~/.local/state/crapsh/autopilot-backups`, outside the repository and below the
+owner's persistent local state. Backups are never removed automatically. Use
+the configured `--no-autopilot-backup` launcher option or
+`autopilot --no-backup` for a one-off exception.
+
 Alternatively, type a natural-language goal into the ZLE buffer and press
 `Ctrl+X,A`. The buffer version starts the same explicit operation without
 executing the text as a normal shell command.
@@ -570,13 +593,21 @@ For every step, Crapsh:
 3. accepts only confident `read_only` or `mutating` actions;
 4. prints the action and reason, then waits five seconds by default;
 5. executes the action through `sf` inside Bubblewrap;
-6. feeds the exit status and bounded output into the next prediction.
+6. feeds the exit status and bounded output into the next prediction;
+7. compares the final workspace to the backup and prints a change report.
 
 Press `Ctrl+C` during planning, the countdown, or an active action to cancel.
 The loop also stops when the model reports the goal complete, a step/time
 limit is reached, or three consecutive commands are blocked or fail. A
 successful command resets the strike count. Repeating a command that just
 failed consumes another strike without executing it again.
+
+The change report includes added, modified, and removed non-Git paths,
+including untracked files. Crapsh prints a bounded summary at the end of every
+run, including cancelled and three-strike exits, and saves the complete report
+as `change-report.json` beside the corresponding backup. The backup path is
+printed when it is created, so the original workspace can be restored or
+compared without guessing.
 
 Autopilot fails closed when Bubblewrap is unavailable. Its subprocess has no
 network namespace access and a scrubbed environment. The system tools and

@@ -24,6 +24,8 @@ typeset -g CRAPSH_AUTOPILOT_MAX_STEPS="${CRAPSH_AUTOPILOT_MAX_STEPS:-50}"
 typeset -g CRAPSH_AUTOPILOT_TIMEOUT="${CRAPSH_AUTOPILOT_TIMEOUT:-3600}"
 typeset -g CRAPSH_AUTOPILOT_MAX_FAILURES="${CRAPSH_AUTOPILOT_MAX_FAILURES:-3}"
 typeset -g CRAPSH_AUTOPILOT_RISK_THRESHOLD="${CRAPSH_AUTOPILOT_RISK_THRESHOLD:-0.75}"
+typeset -g CRAPSH_AUTOPILOT_BACKUP="${CRAPSH_AUTOPILOT_BACKUP:-1}"
+typeset -g CRAPSH_AUTOPILOT_BACKUP_DIR="${CRAPSH_AUTOPILOT_BACKUP_DIR:-${HOME}/.local/state/crapsh/autopilot-backups}"
 typeset -g CRAPSH_AUTOPILOT_KEY="${CRAPSH_AUTOPILOT_KEY:-^Xa}"
 typeset -g _CRAPSH_WARM_STARTED=0
 typeset -g _CRAPSH_IDLE_PLANNED=0
@@ -421,16 +423,64 @@ _crapsh_autopilot_countdown() {
   return 0
 }
 
+_crapsh_autopilot_print_report() {
+  local backup_path="$1"
+  [[ -n "$backup_path" ]] || return 0
+  local report_output="${CRAPSH_STATE_DIR}/autopilot-report.$$.$$.out"
+  python3 "$CRAPSH_PY" autopilot-report \
+    --cwd "$PWD" \
+    --backup "$backup_path" \
+    > "$report_output" 2>&1
+  local rc=$?
+  if (( rc != 0 )); then
+    print -u2 \
+      "[crapsh autopilot] Change report failed; backup remains at $backup_path"
+    [[ -s "$report_output" ]] && cat -- "$report_output" >&2
+    rm -f -- "$report_output"
+    return $rc
+  fi
+  python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+counts = []
+for key in ("added", "modified", "removed"):
+    values = data.get(key)
+    if not isinstance(values, list):
+        raise SystemExit(2)
+    counts.append("%s=%d" % (key, len(values)))
+print("[crapsh autopilot] Changes: " + "  ".join(counts))
+shown = 0
+for key in ("added", "modified", "removed"):
+    for value in data[key][:20]:
+        print("  %s: %s" % (key, value))
+        shown += 1
+    if shown >= 60:
+        break
+print("  report: %s" % data.get("path", ""))
+' < "$report_output"
+  local parse_rc=$?
+  rm -f -- "$report_output"
+  (( parse_rc == 0 )) || {
+    print -u2 "[crapsh autopilot] Invalid change report"
+    return 1
+  }
+  return 0
+}
+
 autopilot() {
   emulate -L zsh
   setopt localoptions localtraps
 
   local script_file=""
+  local backup_override=""
   while (( $# > 0 )); do
     case "$1" in
       --script)
         (( $# >= 2 )) || {
-          print -u2 "usage: autopilot [--script PATH] goal..."
+          print -u2 \
+            "usage: autopilot [--script PATH] [--no-backup] goal..."
           return 2
         }
         script_file="$2"
@@ -440,8 +490,16 @@ autopilot() {
         script_file="${1#--script=}"
         shift
         ;;
+      --backup)
+        backup_override=1
+        shift
+        ;;
+      --no-backup)
+        backup_override=0
+        shift
+        ;;
       --help|-h)
-        print "usage: autopilot [--script PATH] goal..."
+        print "usage: autopilot [--script PATH] [--no-backup] goal..."
         return 0
         ;;
       --)
@@ -468,7 +526,8 @@ autopilot() {
   fi
   [[ -n "${goal//[[:space:]]/}" ]] || {
     print -u2 \
-      "usage: autopilot [--script PATH] goal... or use Ctrl+X,A on buffer"
+      "usage: autopilot [--script PATH] [--no-backup] goal... " \
+        "or use Ctrl+X,A on buffer"
     return 2
   }
 
@@ -509,10 +568,50 @@ autopilot() {
   local output_tail=""
   local next_output="${CRAPSH_STATE_DIR}/autopilot.$$.$$.out"
   local step_script="${CRAPSH_STATE_DIR}/autopilot.$$.$$.zsh"
+  local backup_output="${CRAPSH_STATE_DIR}/autopilot-backup.$$.$$.out"
+  local backup_path=""
   typeset -g _CRAPSH_AUTOPILOT_CANCELLED=0
   trap 'typeset -g _CRAPSH_AUTOPILOT_CANCELLED=1' INT TERM
 
   {
+    local backup_enabled="${backup_override:-$CRAPSH_AUTOPILOT_BACKUP}"
+    case "$backup_enabled" in
+      1|true|yes|on)
+        _CRAPSH_SPINNER_QUIET_ERROR=1
+        _crapsh_run_spinner "$backup_output" \
+          "crapsh: backing up workspace" \
+          python3 "$CRAPSH_PY" autopilot-backup \
+          --cwd "$PWD" \
+          --backup-dir "$CRAPSH_AUTOPILOT_BACKUP_DIR"
+        local backup_rc=$?
+        unset _CRAPSH_SPINNER_QUIET_ERROR
+        if (( backup_rc != 0 )); then
+          print -u2 \
+            "[crapsh autopilot] Workspace backup failed; no action ran"
+          [[ -s "$backup_output" ]] && cat -- "$backup_output" >&2
+          return 1
+        fi
+        backup_path="$(
+          _crapsh_autopilot_field \
+            "$(cat -- "$backup_output" 2>/dev/null)" \
+            path
+        )" || backup_path=""
+        if [[ -z "$backup_path" ]]; then
+          print -u2 "[crapsh autopilot] Invalid backup response"
+          return 1
+        fi
+        print -P \
+          "%F{green}[crapsh autopilot]%f Backup: $backup_path"
+        rm -f -- "$backup_output"
+        ;;
+      0|false|no|off) ;;
+      *)
+        print -u2 \
+          "[crapsh autopilot] backup must be enabled or disabled"
+        return 2
+        ;;
+    esac
+
     while (( step < CRAPSH_AUTOPILOT_MAX_STEPS )); do
       if (( EPOCHSECONDS - started >= CRAPSH_AUTOPILOT_TIMEOUT )); then
         print -u2 "[crapsh autopilot] Stopped: time limit reached"
@@ -648,7 +747,8 @@ autopilot() {
     print -u2 "[crapsh autopilot] Stopped: step limit reached"
     return 1
   } always {
-    rm -f -- "$next_output" "$step_script"
+    _crapsh_autopilot_print_report "$backup_path"
+    rm -f -- "$next_output" "$step_script" "$backup_output"
   }
 }
 

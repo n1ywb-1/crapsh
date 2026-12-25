@@ -61,6 +61,10 @@ BUILT_IN = {
     "autopilot_risk_threshold": "0.75",
     "autopilot_reasoning": "true",
     "autopilot_max_tokens": "1024",
+    "autopilot_backup": "true",
+    "autopilot_backup_dir": str(
+        Path.home() / ".local/state/crapsh/autopilot-backups"
+    ),
     "autopilot_key": "^Xa",
 }
 
@@ -115,6 +119,8 @@ class LauncherSettings:
     autopilot_risk_threshold: float
     autopilot_reasoning: bool
     autopilot_max_tokens: int
+    autopilot_backup: bool
+    autopilot_backup_dir: Path
     autopilot_key: str
 
 
@@ -446,6 +452,20 @@ def load_settings(
         getattr(parsed, "autopilot_max_tokens", None),
         _effective(parser, "autopilot_max_tokens"),
     ).strip()
+    autopilot_backup_raw = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_BACKUP",
+        getattr(parsed, "autopilot_backup", None),
+        _effective(parser, "autopilot_backup"),
+    ).strip().lower()
+    autopilot_backup_dir = Path(
+        _environment_override(
+            environment,
+            "CRAPSH_AUTOPILOT_BACKUP_DIR",
+            getattr(parsed, "autopilot_backup_dir", None),
+            _effective(parser, "autopilot_backup_dir"),
+        )
+    ).expanduser().resolve()
     autopilot_key = _environment_override(
         environment,
         "CRAPSH_AUTOPILOT_KEY",
@@ -597,6 +617,19 @@ def load_settings(
         raise LauncherError(
             "autopilot max tokens must be between 64 and 8192"
         )
+    if autopilot_backup_raw not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        raise LauncherError(
+            f"invalid CRAPSH_AUTOPILOT_BACKUP: {autopilot_backup_raw}"
+        )
     if not autopilot_key:
         raise LauncherError("autopilot key must not be empty")
     plan_after_command = plan_after_command_raw in {"1", "true", "yes", "on"}
@@ -654,6 +687,13 @@ def load_settings(
             "on",
         },
         autopilot_max_tokens=autopilot_max_tokens,
+        autopilot_backup=autopilot_backup_raw in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        },
+        autopilot_backup_dir=autopilot_backup_dir,
         autopilot_key=autopilot_key,
     )
 
@@ -745,6 +785,13 @@ def build_environment(
             autopilot_max_tokens=int(
                 _effective(parser, "autopilot_max_tokens")
             ),
+            autopilot_backup=_effective(
+                parser,
+                "autopilot_backup",
+            ).strip().lower() in {"1", "true", "yes", "on"},
+            autopilot_backup_dir=Path(
+                _effective(parser, "autopilot_backup_dir")
+            ).expanduser().resolve(),
             autopilot_key=_effective(parser, "autopilot_key"),
         )
     else:
@@ -809,6 +856,12 @@ def build_environment(
             ),
             "CRAPSH_AUTOPILOT_MAX_TOKENS": str(
                 settings.autopilot_max_tokens
+            ),
+            "CRAPSH_AUTOPILOT_BACKUP": (
+                "1" if settings.autopilot_backup else "0"
+            ),
+            "CRAPSH_AUTOPILOT_BACKUP_DIR": str(
+                settings.autopilot_backup_dir
             ),
             "CRAPSH_AUTOPILOT_KEY": settings.autopilot_key,
         }
@@ -945,6 +998,19 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     )
     parser.set_defaults(autopilot_reasoning=None)
     parser.add_argument("--autopilot-max-tokens", type=int)
+    backup_group = parser.add_mutually_exclusive_group()
+    backup_group.add_argument(
+        "--autopilot-backup",
+        dest="autopilot_backup",
+        action="store_true",
+    )
+    backup_group.add_argument(
+        "--no-autopilot-backup",
+        dest="autopilot_backup",
+        action="store_false",
+    )
+    parser.set_defaults(autopilot_backup=None)
+    parser.add_argument("--autopilot-backup-dir", type=Path)
     parser.add_argument("--autopilot-key")
     return parser.parse_args(arguments)
 

@@ -4,11 +4,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import datetime
+import filecmp
+import json
 import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
+import tempfile
 from typing import Literal, Mapping
 
 
@@ -142,6 +147,28 @@ def deterministic_low_risk(command: str) -> bool:
 
 class SandboxError(RuntimeError):
     """Report an unavailable or failed Bubblewrap sandbox boundary."""
+
+
+class BackupError(RuntimeError):
+    """Report an incomplete or unsafe pre-autopilot backup."""
+
+
+@dataclass(frozen=True)
+class BackupResult:
+    """One standalone owner-private workspace backup."""
+
+    path: pathlib.Path
+    repository: bool
+
+
+@dataclass(frozen=True)
+class ChangeReport:
+    """One deterministic workspace comparison against its backup."""
+
+    path: pathlib.Path
+    added: tuple[str, ...]
+    modified: tuple[str, ...]
+    removed: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -438,6 +465,209 @@ def _git_workspace_mounts(
     external = {path for path in (git_dir, _read_git_common_dir(git_dir))
                 if path is not None and not path.is_relative_to(root)}
     return root, sorted(external, key=lambda path: (len(path.parts), str(path)))
+
+
+def _run_backup_git(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run one Git backup command with bounded output and fail-closed status."""
+    completed = subprocess.run(
+        ["/usr/bin/git", *arguments],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip()
+        raise BackupError(
+            f"Git backup command failed: {detail or completed.returncode}"
+        )
+    return completed
+
+
+def create_workspace_backup(
+    *,
+    workspace: pathlib.Path,
+    backup_root: pathlib.Path,
+) -> BackupResult:
+    """Copy one Git worktree's exact files into a standalone private backup."""
+    requested = _safe_workspace(workspace)
+    project_root, _ = _git_workspace_mounts(requested)
+    project_root = _safe_workspace(project_root)
+    resolved_backup_root = backup_root.expanduser().resolve()
+    if (
+        project_root == resolved_backup_root
+        or project_root.is_relative_to(resolved_backup_root)
+        or resolved_backup_root.is_relative_to(project_root)
+    ):
+        raise BackupError(
+            "backup directory must be outside the workspace"
+        )
+
+    try:
+        resolved_backup_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        resolved_backup_root.chmod(0o700)
+        timestamp = datetime.datetime.now(
+            datetime.UTC
+        ).strftime("%Y%m%dT%H%M%SZ")
+        prefix = f"{timestamp}-{os.getpid()}-"
+        session = pathlib.Path(
+            tempfile.mkdtemp(prefix=prefix, dir=resolved_backup_root)
+        )
+        session.chmod(0o700)
+    except OSError as error:
+        raise BackupError(f"could not create backup directory: {error}") from error
+
+    destination = session / "workspace"
+    marker = project_root / ".git"
+    repository = marker.exists()
+    try:
+        if repository:
+            _run_backup_git(
+                [
+                    "clone",
+                    "--no-hardlinks",
+                    "--no-checkout",
+                    str(project_root),
+                    str(destination),
+                ]
+            )
+            head = subprocess.run(
+                [
+                    "/usr/bin/git",
+                    "-C",
+                    str(destination),
+                    "rev-parse",
+                    "--verify",
+                    "HEAD",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if head.returncode == 0:
+                _run_backup_git(
+                    ["-C", str(destination), "read-tree", "HEAD"]
+                )
+            shutil.copytree(
+                project_root,
+                destination,
+                dirs_exist_ok=True,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(".git"),
+            )
+        else:
+            shutil.copytree(
+                project_root,
+                destination,
+                symlinks=True,
+            )
+    except (
+        BackupError,
+        OSError,
+        subprocess.SubprocessError,
+        shutil.Error,
+    ) as error:
+        try:
+            shutil.rmtree(session)
+        except OSError as cleanup_error:
+            raise BackupError(
+                "backup failed and cleanup also failed: "
+                f"{error}; {cleanup_error}"
+            ) from error
+        raise BackupError(f"workspace backup failed: {error}") from error
+    return BackupResult(path=destination, repository=repository)
+
+
+def _workspace_files(root: pathlib.Path) -> dict[str, pathlib.Path]:
+    """Index non-Git files and symlinks relative to one workspace."""
+    files: dict[str, pathlib.Path] = {}
+    for current, directories, names in os.walk(root, followlinks=False):
+        current_path = pathlib.Path(current)
+        for directory in list(directories):
+            path = current_path / directory
+            if directory == ".git":
+                directories.remove(directory)
+            elif path.is_symlink():
+                directories.remove(directory)
+                files[path.relative_to(root).as_posix()] = path
+        for name in names:
+            if name == ".git":
+                continue
+            path = current_path / name
+            if path.is_symlink() or path.is_file():
+                files[path.relative_to(root).as_posix()] = path
+    return files
+
+
+def _workspace_file_equal(left: pathlib.Path, right: pathlib.Path) -> bool:
+    """Return whether two workspace entries have equal type and content."""
+    left_link = left.is_symlink()
+    right_link = right.is_symlink()
+    if left_link or right_link:
+        return (
+            left_link
+            and right_link
+            and os.readlink(left) == os.readlink(right)
+        )
+    return filecmp.cmp(left, right, shallow=False)
+
+
+def create_change_report(
+    *,
+    workspace: pathlib.Path,
+    backup: pathlib.Path,
+) -> ChangeReport:
+    """Compare one current workspace with its pre-run backup and save JSON."""
+    requested = _safe_workspace(workspace)
+    project_root, _ = _git_workspace_mounts(requested)
+    project_root = _safe_workspace(project_root)
+    resolved_backup = backup.expanduser().resolve()
+    if not resolved_backup.is_dir():
+        raise BackupError(f"backup workspace not found: {resolved_backup}")
+
+    current_files = _workspace_files(project_root)
+    backup_files = _workspace_files(resolved_backup)
+    added = tuple(sorted(current_files.keys() - backup_files.keys()))
+    removed = tuple(sorted(backup_files.keys() - current_files.keys()))
+    common = current_files.keys() & backup_files.keys()
+    modified = tuple(
+        sorted(
+            relative
+            for relative in common
+            if not _workspace_file_equal(
+                current_files[relative],
+                backup_files[relative],
+            )
+        )
+    )
+    report_path = resolved_backup.parent / "change-report.json"
+    payload = {
+        "workspace": str(project_root),
+        "backup": str(resolved_backup),
+        "added": list(added),
+        "modified": list(modified),
+        "removed": list(removed),
+    }
+    try:
+        temporary = report_path.with_name(
+            f"{report_path.name}.{os.getpid()}.tmp"
+        )
+        temporary.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        temporary.chmod(0o600)
+        temporary.replace(report_path)
+        report_path.chmod(0o600)
+    except OSError as error:
+        raise BackupError(f"could not save change report: {error}") from error
+    return ChangeReport(
+        path=report_path,
+        added=added,
+        modified=modified,
+        removed=removed,
+    )
 
 
 def build_bwrap_command(

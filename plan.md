@@ -58,6 +58,8 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - narrow deterministic fallback for Kev-uncertain read-only/local test
   commands, bounded by a low destructive probability
 - five-second cancellable action countdown and three-strike failure limits
+- automatic owner-private workspace backup before the first autopilot request
+- end-of-run added/modified/removed report compared to the backup
 - Bubblewrap execution through `sf`, with isolated network, hidden home state,
   read-only system files, and one writable workspace
 - Neovim planner `F3` handoff to sandboxed autopilot
@@ -116,6 +118,8 @@ and required to execute accepted actions through the Bubblewrap `sf` path.
 - `CRAPSH_AUTOPILOT_RISK_THRESHOLD`
 - `CRAPSH_AUTOPILOT_REASONING`
 - `CRAPSH_AUTOPILOT_MAX_TOKENS`
+- `CRAPSH_AUTOPILOT_BACKUP`
+- `CRAPSH_AUTOPILOT_BACKUP_DIR`
 - `CRAPSH_AUTOPILOT_KEY`
 
 The settings follow normal INI/environment/launcher-CLI precedence. There is
