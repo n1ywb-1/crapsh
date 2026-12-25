@@ -21,7 +21,7 @@ import typing
 import urllib.error
 import urllib.request
 import tomllib
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 
 
 STATE_DIR = pathlib.Path(os.environ.get("CRAPSH_STATE_DIR", "/tmp/crapsh"))
@@ -602,19 +602,34 @@ def _open_reasoning_tty() -> typing.TextIO | None:
         return None
 
 
+@contextmanager
+def _reasoning_output(
+    stream: typing.TextIO | None = None,
+) -> typing.Iterator[typing.TextIO | None]:
+    """Yield caller stream or a temporary controlling-tty handle."""
+    opened = stream is None
+    output = _open_reasoning_tty() if opened else stream
+    try:
+        yield output
+    finally:
+        if opened and output is not None:
+            try:
+                output.close()
+            except OSError:
+                pass
+
+
 def stream_reasoning_start(stream: typing.TextIO | None = None) -> None:
     """Start one visible reasoning block."""
     global _REASONING_STREAM_STARTED
     if _REASONING_STREAM_STARTED:
         return
     _REASONING_STREAM_STARTED = True
-    output = stream
     try:
-        if output is None:
-            output = _open_reasoning_tty()
-        if output is not None:
-            output.write("\n[crapsh reasoning]\n")
-            output.flush()
+        with _reasoning_output(stream) as output:
+            if output is not None:
+                output.write("\n[crapsh reasoning]\n")
+                output.flush()
     except (OSError, UnicodeError):
         pass
 
@@ -649,15 +664,13 @@ def stream_reasoning_chunk(
             pass
     if len(chunk) > 400:
         chunk = chunk[:397] + "..."
-    output = stream
     try:
-        if output is None:
-            output = _open_reasoning_tty()
-        if output is not None:
-            if not _REASONING_STREAM_STARTED:
-                stream_reasoning_start(output)
-            output.write(chunk)
-            output.flush()
+        with _reasoning_output(stream) as output:
+            if output is not None:
+                if not _REASONING_STREAM_STARTED:
+                    stream_reasoning_start(output)
+                output.write(chunk)
+                output.flush()
     except (OSError, UnicodeError):
         pass
 
@@ -667,13 +680,11 @@ def stream_reasoning_end(stream: typing.TextIO | None = None) -> None:
     global _REASONING_STREAM_STARTED
     if not _REASONING_STREAM_STARTED:
         return
-    output = stream
     try:
-        if output is None:
-            output = _open_reasoning_tty()
-        if output is not None:
-            output.write("\n[crapsh reasoning complete]\n")
-            output.flush()
+        with _reasoning_output(stream) as output:
+            if output is not None:
+                output.write("\n[crapsh reasoning complete]\n")
+                output.flush()
     except (OSError, UnicodeError):
         pass
     _REASONING_STREAM_STARTED = False

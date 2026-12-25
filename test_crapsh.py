@@ -2664,6 +2664,29 @@ class TestCrapshUnit(unittest.TestCase):
             self.assertIn("[crapsh reasoning]", stream.getvalue())
             crapsh._REASONING_STREAM_STARTED = False
 
+    def test_reasoning_stream_closes_opened_tty_handles(self) -> None:
+        opened: list[io.StringIO] = []
+
+        def fake_open() -> io.StringIO:
+            handle = io.StringIO()
+            opened.append(handle)
+            return handle
+
+        crapsh._REASONING_STREAM_STARTED = False
+        with mock.patch("crapsh._open_reasoning_tty", side_effect=fake_open):
+            crapsh.stream_reasoning_start()
+            crapsh.stream_reasoning_chunk("thinking")
+            crapsh.stream_reasoning_end()
+        self.assertEqual(len(opened), 3)
+        self.assertTrue(all(handle.closed for handle in opened))
+
+        caller_stream = io.StringIO()
+        crapsh._REASONING_STREAM_STARTED = False
+        crapsh.stream_reasoning_start(stream=caller_stream)
+        crapsh.stream_reasoning_chunk("thinking", stream=caller_stream)
+        crapsh.stream_reasoning_end(stream=caller_stream)
+        self.assertFalse(caller_stream.closed)
+
     def test_reasoning_chunk_stream_prefix_is_bounded_and_visible(
         self,
     ) -> None:
