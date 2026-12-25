@@ -222,7 +222,7 @@ class TestAutopilotPolicy(unittest.TestCase):
             mock.patch(
                 "crapsh.generate_local",
                 return_value=(generated, "lemur"),
-            ),
+            ) as generate,
             mock.patch(
                 "crapsh.call_risk",
                 return_value=("read_only", probabilities),
@@ -239,6 +239,8 @@ class TestAutopilotPolicy(unittest.TestCase):
             "python3 -m unittest -v test_parser.py",
         )
         self.assertEqual(result["risk"]["choice"], "read_only")
+        self.assertTrue(generate.call_args.kwargs["reasoning"])
+        self.assertEqual(generate.call_args.kwargs["max_tokens"], 1024)
 
     def test_autopilot_next_blocks_destructive_or_deterministically_denied(
         self,
@@ -415,6 +417,14 @@ class TestAutopilotPolicy(unittest.TestCase):
             defaults["CRAPSH_AUTOPILOT_RISK_THRESHOLD"],
             "0.75",
         )
+        self.assertEqual(
+            defaults["CRAPSH_AUTOPILOT_REASONING"],
+            "1",
+        )
+        self.assertEqual(
+            defaults["CRAPSH_AUTOPILOT_MAX_TOKENS"],
+            "1024",
+        )
         self.assertEqual(defaults["CRAPSH_AUTOPILOT_KEY"], "^Xa")
 
         parsed = start_crapsh.parse_arguments(
@@ -429,6 +439,9 @@ class TestAutopilotPolicy(unittest.TestCase):
                 "2",
                 "--autopilot-risk-threshold",
                 "0.9",
+                "--no-autopilot-reasoning",
+                "--autopilot-max-tokens",
+                "1024",
                 "--autopilot-key",
                 "^Xq",
             ]
@@ -442,6 +455,14 @@ class TestAutopilotPolicy(unittest.TestCase):
         self.assertEqual(
             environment["CRAPSH_AUTOPILOT_RISK_THRESHOLD"],
             "0.9",
+        )
+        self.assertEqual(
+            environment["CRAPSH_AUTOPILOT_REASONING"],
+            "0",
+        )
+        self.assertEqual(
+            environment["CRAPSH_AUTOPILOT_MAX_TOKENS"],
+            "1024",
         )
         self.assertEqual(environment["CRAPSH_AUTOPILOT_KEY"], "^Xq")
 

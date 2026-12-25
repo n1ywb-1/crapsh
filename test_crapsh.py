@@ -2257,6 +2257,41 @@ class TestCrapshUnit(unittest.TestCase):
             MockOllamaHandler.last_payload["max_tokens"],
             80,
         )
+        self.assertNotIn(
+            "chat_template_kwargs",
+            MockOllamaHandler.last_payload,
+        )
+
+    def test_openai_reasoning_request_uses_template_flag(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            crapsh.call_openai(
+                node,
+                "Choose the next read-only command.",
+                "Return strict JSON.",
+                json_mode=True,
+                task="next_actions",
+                reasoning=True,
+                max_tokens=1024,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(
+            MockOllamaHandler.last_payload["chat_template_kwargs"],
+            {"enable_thinking": True},
+        )
+        self.assertEqual(
+            MockOllamaHandler.last_payload["max_tokens"],
+            1024,
+        )
 
     def test_plan_session_creates_owner_only_buffers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

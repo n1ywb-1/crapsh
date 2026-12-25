@@ -59,6 +59,8 @@ BUILT_IN = {
     "autopilot_timeout": "3600",
     "autopilot_max_failures": "3",
     "autopilot_risk_threshold": "0.75",
+    "autopilot_reasoning": "true",
+    "autopilot_max_tokens": "1024",
     "autopilot_key": "^Xa",
 }
 
@@ -111,6 +113,8 @@ class LauncherSettings:
     autopilot_timeout: int
     autopilot_max_failures: int
     autopilot_risk_threshold: float
+    autopilot_reasoning: bool
+    autopilot_max_tokens: int
     autopilot_key: str
 
 
@@ -430,6 +434,18 @@ def load_settings(
         getattr(parsed, "autopilot_risk_threshold", None),
         _effective(parser, "autopilot_risk_threshold"),
     ).strip()
+    autopilot_reasoning_raw = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_REASONING",
+        getattr(parsed, "autopilot_reasoning", None),
+        _effective(parser, "autopilot_reasoning"),
+    ).strip().lower()
+    autopilot_max_tokens_raw = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_MAX_TOKENS",
+        getattr(parsed, "autopilot_max_tokens", None),
+        _effective(parser, "autopilot_max_tokens"),
+    ).strip()
     autopilot_key = _environment_override(
         environment,
         "CRAPSH_AUTOPILOT_KEY",
@@ -546,6 +562,7 @@ def load_settings(
         autopilot_risk_threshold = float(
             autopilot_risk_threshold_raw
         )
+        autopilot_max_tokens = int(autopilot_max_tokens_raw)
     except ValueError as error:
         raise LauncherError(
             "invalid autopilot safety configuration"
@@ -561,6 +578,24 @@ def load_settings(
     if not 0.5 < autopilot_risk_threshold <= 1.0:
         raise LauncherError(
             "autopilot risk threshold must be greater than 0.5 and at most 1"
+        )
+    if autopilot_reasoning_raw not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        raise LauncherError(
+            f"invalid CRAPSH_AUTOPILOT_REASONING: "
+            f"{autopilot_reasoning_raw}"
+        )
+    if not 64 <= autopilot_max_tokens <= 8192:
+        raise LauncherError(
+            "autopilot max tokens must be between 64 and 8192"
         )
     if not autopilot_key:
         raise LauncherError("autopilot key must not be empty")
@@ -612,6 +647,13 @@ def load_settings(
         autopilot_timeout=autopilot_timeout,
         autopilot_max_failures=autopilot_max_failures,
         autopilot_risk_threshold=autopilot_risk_threshold,
+        autopilot_reasoning=autopilot_reasoning_raw in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        },
+        autopilot_max_tokens=autopilot_max_tokens,
         autopilot_key=autopilot_key,
     )
 
@@ -696,6 +738,13 @@ def build_environment(
             autopilot_risk_threshold=float(
                 _effective(parser, "autopilot_risk_threshold")
             ),
+            autopilot_reasoning=_effective(
+                parser,
+                "autopilot_reasoning",
+            ).strip().lower() in {"1", "true", "yes", "on"},
+            autopilot_max_tokens=int(
+                _effective(parser, "autopilot_max_tokens")
+            ),
             autopilot_key=_effective(parser, "autopilot_key"),
         )
     else:
@@ -754,6 +803,12 @@ def build_environment(
             ),
             "CRAPSH_AUTOPILOT_RISK_THRESHOLD": str(
                 settings.autopilot_risk_threshold
+            ),
+            "CRAPSH_AUTOPILOT_REASONING": (
+                "1" if settings.autopilot_reasoning else "0"
+            ),
+            "CRAPSH_AUTOPILOT_MAX_TOKENS": str(
+                settings.autopilot_max_tokens
             ),
             "CRAPSH_AUTOPILOT_KEY": settings.autopilot_key,
         }
@@ -877,6 +932,19 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--autopilot-timeout", type=int)
     parser.add_argument("--autopilot-max-failures", type=int)
     parser.add_argument("--autopilot-risk-threshold", type=float)
+    reasoning_group = parser.add_mutually_exclusive_group()
+    reasoning_group.add_argument(
+        "--autopilot-reasoning",
+        dest="autopilot_reasoning",
+        action="store_true",
+    )
+    reasoning_group.add_argument(
+        "--no-autopilot-reasoning",
+        dest="autopilot_reasoning",
+        action="store_false",
+    )
+    parser.set_defaults(autopilot_reasoning=None)
+    parser.add_argument("--autopilot-max-tokens", type=int)
     parser.add_argument("--autopilot-key")
     return parser.parse_args(arguments)
 

@@ -45,6 +45,7 @@ QA_MAX_FILES = 20
 MENU_CANDIDATE_LIMIT = 4
 MENU_DEFAULT_MAX_TOKENS = 512
 AUTOPILOT_SCRIPT_MAX_BYTES = 200000
+AUTOPILOT_DEFAULT_MAX_TOKENS = 1024
 
 
 @dataclasses.dataclass(frozen=True)
@@ -61,6 +62,8 @@ class Node:
     system1_model: str = ""
     feature_urls: dict[str, str] = dataclasses.field(default_factory=dict)
     menu_max_tokens: int = MENU_DEFAULT_MAX_TOKENS
+    autopilot_reasoning: bool = True
+    autopilot_max_tokens: int = AUTOPILOT_DEFAULT_MAX_TOKENS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -251,6 +254,37 @@ def load_config() -> Node:
         raise ValueError(
             "CRAPSH_MENU_MAX_TOKENS must be between 16 and 512"
         )
+    autopilot_reasoning_raw = os.environ.get(
+        "CRAPSH_AUTOPILOT_REASONING",
+        "1",
+    ).strip().lower()
+    if autopilot_reasoning_raw not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        raise ValueError(
+            "CRAPSH_AUTOPILOT_REASONING must be a boolean"
+        )
+    autopilot_max_tokens_raw = os.environ.get(
+        "CRAPSH_AUTOPILOT_MAX_TOKENS",
+        str(AUTOPILOT_DEFAULT_MAX_TOKENS),
+    ).strip()
+    try:
+        autopilot_max_tokens = int(autopilot_max_tokens_raw)
+    except ValueError as error:
+        raise ValueError(
+            "CRAPSH_AUTOPILOT_MAX_TOKENS must be an integer"
+        ) from error
+    if not 64 <= autopilot_max_tokens <= 8192:
+        raise ValueError(
+            "CRAPSH_AUTOPILOT_MAX_TOKENS must be between 64 and 8192"
+        )
     general_api = os.environ.get("CRAPSH_API_MODE", "openai").strip().lower()
     api_mode = os.environ.get("CRAPSH_API_MODE", general_api).strip().lower()
     if api_mode not in {"openai", "ollama", "auto"}:
@@ -284,6 +318,13 @@ def load_config() -> Node:
         ).strip(),
         feature_urls=feature_urls,
         menu_max_tokens=menu_max_tokens,
+        autopilot_reasoning=autopilot_reasoning_raw in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        },
+        autopilot_max_tokens=autopilot_max_tokens,
     )
 
 
@@ -400,6 +441,8 @@ def call_ollama_api(
     json_mode: bool = False,
     task: str = "general",
     routing_context: dict[str, typing.Any] | None = None,
+    reasoning: bool = False,
+    max_tokens: int | None = None,
 ) -> str:
     """Call the local Ollama-compatible /api/generate endpoint."""
     hints = routing_hints(node, task, routing_context)
@@ -413,7 +456,11 @@ def call_ollama_api(
         "options": {"temperature": 0.1},
         "routing_hints": hints,
     }
-    if task in {"next_actions", "shell_question"}:
+    if reasoning:
+        payload["think"] = True
+    if max_tokens is not None:
+        payload["options"]["num_predict"] = max_tokens
+    elif task in {"next_actions", "shell_question"}:
         payload["options"]["num_predict"] = node.menu_max_tokens
     if task == "model_warmup":
         payload["options"]["num_predict"] = 1
@@ -446,6 +493,8 @@ def call_openai(
     json_mode: bool = False,
     task: str = "general",
     routing_context: dict[str, typing.Any] | None = None,
+    reasoning: bool = False,
+    max_tokens: int | None = None,
 ) -> str:
     """Call the local OpenAI-compatible chat-completions endpoint."""
     del json_mode
@@ -467,7 +516,11 @@ def call_openai(
         "temperature": 0.1,
         "routing_hints": hints,
     }
-    if task in {"next_actions", "shell_question"}:
+    if reasoning:
+        payload["chat_template_kwargs"] = {"enable_thinking": True}
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    elif task in {"next_actions", "shell_question"}:
         payload["max_tokens"] = node.menu_max_tokens
     if task == "model_warmup":
         payload["max_tokens"] = 1
@@ -510,6 +563,8 @@ def call_local(
     json_mode: bool = False,
     task: str = "general",
     routing_context: dict[str, typing.Any] | None = None,
+    reasoning: bool = False,
+    max_tokens: int | None = None,
 ) -> str:
     """Call the configured local API only."""
     api_mode = node.api_mode.strip().lower()
@@ -521,6 +576,8 @@ def call_local(
             json_mode=json_mode,
             task=task,
             routing_context=routing_context,
+            reasoning=reasoning,
+            max_tokens=max_tokens,
         )
     if api_mode == "openai":
         return call_openai(
@@ -530,6 +587,8 @@ def call_local(
             json_mode=json_mode,
             task=task,
             routing_context=routing_context,
+            reasoning=reasoning,
+            max_tokens=max_tokens,
         )
     try:
         return call_ollama_api(
@@ -539,6 +598,8 @@ def call_local(
             json_mode=json_mode,
             task=task,
             routing_context=routing_context,
+            reasoning=reasoning,
+            max_tokens=max_tokens,
         )
     except urllib.error.HTTPError as exc:
         if exc.code not in {404, 405}:
@@ -550,6 +611,8 @@ def call_local(
             json_mode=json_mode,
             task=task,
             routing_context=routing_context,
+            reasoning=reasoning,
+            max_tokens=max_tokens,
         )
 
 
@@ -560,6 +623,8 @@ def generate_local(
     json_mode: bool = False,
     task: str = "general",
     routing_context: dict[str, typing.Any] | None = None,
+    reasoning: bool = False,
+    max_tokens: int | None = None,
 ) -> tuple[str, str]:
     """Generate once from the local Lemur endpoint."""
     try:
@@ -570,6 +635,8 @@ def generate_local(
             json_mode=json_mode,
             task=task,
             routing_context=routing_context,
+            reasoning=reasoning,
+            max_tokens=max_tokens,
         )
         return result, node.name
     except (
@@ -3321,6 +3388,8 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
                     "output_tail": args.output_tail,
                     "git_status": args.git_status,
                 },
+                reasoning=node.autopilot_reasoning,
+                max_tokens=node.autopilot_max_tokens,
             )
             proposal = autopilot.parse_proposal(parse_json_object(raw))
         except Exception as error:

@@ -52,6 +52,8 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - explicit foreground autopilot with typed-goal, buffer-goal, and planner-script
   entry
 - strict one-action autopilot JSON and terminal done/blocked states
+- Qwen thinking enabled only for autopilot, with hidden reasoning discarded
+  between steps and a separate 1024-token output cap
 - deterministic command policy plus Kev read-only/mutating risk gating
 - narrow deterministic fallback for Kev-uncertain read-only/local test
   commands, bounded by a low destructive probability
@@ -112,6 +114,8 @@ and required to execute accepted actions through the Bubblewrap `sf` path.
 - `CRAPSH_AUTOPILOT_TIMEOUT`
 - `CRAPSH_AUTOPILOT_MAX_FAILURES`
 - `CRAPSH_AUTOPILOT_RISK_THRESHOLD`
+- `CRAPSH_AUTOPILOT_REASONING`
+- `CRAPSH_AUTOPILOT_MAX_TOKENS`
 - `CRAPSH_AUTOPILOT_KEY`
 
 The settings follow normal INI/environment/launcher-CLI precedence. There is

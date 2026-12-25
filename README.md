@@ -64,6 +64,8 @@ autopilot_max_steps = 50
 autopilot_timeout = 3600
 autopilot_max_failures = 3
 autopilot_risk_threshold = 0.75
+autopilot_reasoning = true
+autopilot_max_tokens = 1024
 autopilot_key = ^Xa
 plan_after_command = false
 sf_after_command = false
@@ -106,6 +108,8 @@ export CRAPSH_AUTOPILOT_MAX_STEPS=50
 export CRAPSH_AUTOPILOT_TIMEOUT=3600
 export CRAPSH_AUTOPILOT_MAX_FAILURES=3
 export CRAPSH_AUTOPILOT_RISK_THRESHOLD=0.75
+export CRAPSH_AUTOPILOT_REASONING=1
+export CRAPSH_AUTOPILOT_MAX_TOKENS=1024
 export CRAPSH_AUTOPILOT_KEY='^Xa'
 ```
 
@@ -129,6 +133,12 @@ run, while `CRAPSH_AUTOPILOT_MAX_FAILURES` sets the consecutive strike limit.
 `CRAPSH_AUTOPILOT_RISK_THRESHOLD` is the minimum System One probability
 required for a read-only or mutating action. `CRAPSH_AUTOPILOT_KEY` is the
 ZLE key that treats the current buffer as an autopilot goal.
+`CRAPSH_AUTOPILOT_REASONING` enables Qwen's thinking template for autopilot
+only. The default is on. `CRAPSH_AUTOPILOT_MAX_TOKENS` bounds the combined
+hidden reasoning and final JSON output to 1024 tokens per step by default.
+Only the final JSON action is retained; hidden `reasoning_content` is never
+fed into the next prompt, so it consumes temporary per-request KV capacity but
+does not accumulate as autopilot conversation history.
 
 Set `CRAPSH_SUMMARIZE_MODEL` or another feature override only to an exact
 lifecycle alias that is already loaded and verified. Aion is a separate
@@ -158,7 +168,9 @@ python3 /home/jeff/crapsh/start_crapsh.py \
   --idle-plan \
   --idle-timeout 120 \
   --autopilot-delay 5 \
-  --autopilot-max-steps 50
+  --autopilot-max-steps 50 \
+  --autopilot-reasoning \
+  --autopilot-max-tokens 1024
 ```
 
 ## Features
@@ -552,7 +564,8 @@ current translated script.
 
 For every step, Crapsh:
 
-1. asks Qwen for exactly one action, or a terminal `done`/`blocked` result;
+1. asks Qwen, with thinking enabled by default, for exactly one action or a
+   terminal `done`/`blocked` result;
 2. runs deterministic deny checks and asks Kev to classify the action;
 3. accepts only confident `read_only` or `mutating` actions;
 4. prints the action and reason, then waits five seconds by default;
@@ -588,6 +601,8 @@ Complex and unknown commands still fail closed.
 No normal planner menu, `Ctrl+G` selection, `ask` action, idle plan, or
 plan-after-command behavior executes a command. The `autopilot` command and
 the dedicated buffer widget are the only interfaces that enter this loop.
+Reasoning is scoped to autopilot; normal `ask`, planner-menu, completion, and
+generation requests retain their existing output budgets and settings.
 
 ### Next-action planner
 
