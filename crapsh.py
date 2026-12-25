@@ -605,25 +605,6 @@ def stream_reasoning_start(stream: typing.TextIO | None = None) -> None:
     if _REASONING_STREAM_STARTED:
         return
     _REASONING_STREAM_STARTED = True
-    marker = os.environ.get(
-        "CRAPSH_AUTOPILOT_REASONING_MARKER",
-        "",
-    ).strip()
-    if marker:
-        marker_path = pathlib.Path(marker)
-        try:
-            marker_path.parent.mkdir(
-                parents=True,
-                mode=0o700,
-                exist_ok=True,
-            )
-            marker_path.write_text(
-                "started\n",
-                encoding="utf-8",
-            )
-            marker_path.chmod(0o600)
-        except OSError:
-            pass
     output = stream
     try:
         if output is None:
@@ -644,6 +625,25 @@ def stream_reasoning_chunk(
     chunk = text
     if not chunk or not chunk.strip():
         return
+    marker = os.environ.get(
+        "CRAPSH_AUTOPILOT_REASONING_MARKER",
+        "",
+    ).strip()
+    if marker:
+        marker_path = pathlib.Path(marker)
+        try:
+            marker_path.parent.mkdir(
+                parents=True,
+                mode=0o700,
+                exist_ok=True,
+            )
+            marker_path.write_text(
+                "started\n",
+                encoding="utf-8",
+            )
+            marker_path.chmod(0o600)
+        except OSError:
+            pass
     if len(chunk) > 400:
         chunk = chunk[:397] + "..."
     output = stream

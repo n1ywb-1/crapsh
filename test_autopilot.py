@@ -1113,6 +1113,28 @@ class TestAutopilotSandbox(unittest.TestCase):
         self.assertIn("autopilot: function", proc.stdout)
         self.assertIn("_crapsh_autopilot_widget", proc.stdout)
 
+    def test_zsh_spinner_keeps_reasoning_output_outside_clear_path(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn(
+            "reasoning_started=0",
+            source_text,
+        )
+        self.assertIn(
+            "if (( reasoning_started == 0));",
+            source_text,
+        )
+        self.assertIn(
+            '"crapsh: autopilot planning" ]]',
+            source_text,
+        )
+        self.assertIn(
+            "else\n    printf '\\r\\033[2K'",
+            source_text,
+        )
+
     def test_zsh_spinner_runs_during_prefill_until_reasoning_marker(
         self,
     ) -> None:

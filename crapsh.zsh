@@ -957,6 +957,7 @@ _crapsh_run_spinner() {
 
   local -a frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
   local phase=0
+  local reasoning_started=0
   "$@" > "$output_file" 2>&1 &
   local pid=$!
   _CRAPSH_SPINNER_PID="$pid"
@@ -966,10 +967,13 @@ _crapsh_run_spinner() {
       && [[ "${CRAPSH_AUTOPILOT_REASONING_STREAM:-1}" =~ ^(1|true|yes|on)$ ]]; then
       local reasoning_marker="${CRAPSH_AUTOPILOT_REASONING_MARKER:-}"
       if [[ -n "$reasoning_marker" && -e "$reasoning_marker" ]]; then
-        if [[ -n "${WIDGET:-}" ]]; then
-          zle -R ""
-        else
-          printf '\r\033[2K' >&2
+        if (( reasoning_started == 0)); then
+          if [[ -n "${WIDGET:-}" ]]; then
+            zle -R ""
+          else
+            printf '\r\033[2K' >&2
+          fi
+          reasoning_started=1
         fi
       elif [[ -n "${WIDGET:-}" ]]; then
         zle -R "${label} ${frames[$((phase % 10 + 1))]}"
@@ -995,7 +999,14 @@ _crapsh_run_spinner() {
   local rc=$?
   _CRAPSH_SPINNER_PID=""
   _crapsh_spinner_stop
-  [[ -n "${WIDGET:-}" ]] || printf '\r\033[2K' >&2
+  if [[ -n "${WIDGET:-}" ]]; then
+    :
+  elif [[ "$label" == "crapsh: autopilot planning" ]] \
+    && [[ "${CRAPSH_AUTOPILOT_REASONING_STREAM:-1}" =~ ^(1|true|yes|on)$ ]]; then
+    :
+  else
+    printf '\r\033[2K' >&2
+  fi
   if (( rc != 0 && rc != 130 && rc != 143 )) \
     && [[ "${_CRAPSH_SPINNER_QUIET_ERROR:-0}" != 1 ]]; then
     cat -- "$output_file" >&2

@@ -2363,7 +2363,7 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("I should inspect staged files.", streamed)
         self.assertIn("[crapsh reasoning complete]", streamed)
 
-    def test_reasoning_stream_start_marks_spinner_handoff(
+    def test_reasoning_stream_first_chunk_marks_spinner_handoff(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2377,6 +2377,11 @@ class TestCrapshUnit(unittest.TestCase):
             ):
                 crapsh._REASONING_STREAM_STARTED = False
                 crapsh.stream_reasoning_start(stream=stream)
+                self.assertFalse(marker.is_file())
+                crapsh.stream_reasoning_chunk(
+                    "I should inspect staged files.",
+                    stream=stream,
+                )
             self.assertTrue(marker.is_file())
             self.assertIn("[crapsh reasoning]", stream.getvalue())
             crapsh._REASONING_STREAM_STARTED = False
