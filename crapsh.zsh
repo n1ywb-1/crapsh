@@ -31,6 +31,7 @@ typeset -g CRAPSH_AUTOPILOT_MAX_FAILURES="${CRAPSH_AUTOPILOT_MAX_FAILURES:-3}"
 typeset -g CRAPSH_AUTOPILOT_RISK_THRESHOLD="${CRAPSH_AUTOPILOT_RISK_THRESHOLD:-0.75}"
 typeset -g CRAPSH_AUTOPILOT_BACKUP="${CRAPSH_AUTOPILOT_BACKUP:-1}"
 typeset -g CRAPSH_AUTOPILOT_BACKUP_DIR="${CRAPSH_AUTOPILOT_BACKUP_DIR:-${HOME}/.local/state/crapsh/autopilot-backups}"
+typeset -g CRAPSH_AUTOPILOT_ALLOWLIST="${CRAPSH_AUTOPILOT_ALLOWLIST:-${HOME}/.local/state/crapsh/autopilot.allow.json}"
 typeset -g CRAPSH_AUTOPILOT_KEY="${CRAPSH_AUTOPILOT_KEY:-^Xa}"
 typeset -g _CRAPSH_WARM_STARTED=0
 typeset -g _CRAPSH_IDLE_PLANNED=0
@@ -516,6 +517,45 @@ _crapsh_autopilot_capture() {
 autopilot() {
   emulate -L zsh
   setopt localoptions localtraps
+
+  if (( $# > 0 )) && [[ "$1" == "allow" ]]; then
+    shift
+    if (( $# == 1 )) && [[ "$1" == "--show" || "$1" == "--list" ]]; then
+      python3 "$CRAPSH_PY" autopilot-allow \
+        --allowlist "$CRAPSH_AUTOPILOT_ALLOWLIST" \
+        --list
+      return $?
+    fi
+    if (( $# == 1 )) && [[ "$1" == "--clear" ]]; then
+      python3 "$CRAPSH_PY" autopilot-allow \
+        --allowlist "$CRAPSH_AUTOPILOT_ALLOWLIST" \
+        --clear
+      return $?
+    fi
+    (( $# > 0 )) || {
+      print -u2 "usage: autopilot allow \"exact command\""
+      return 2
+    }
+    local allowed_command="$*"
+    python3 "$CRAPSH_PY" autopilot-allow \
+      --allowlist "$CRAPSH_AUTOPILOT_ALLOWLIST" \
+      --command "$allowed_command"
+    return $?
+  fi
+
+  if (( $# > 0 )) && [[ "$1" == "deny" ]]; then
+    shift
+    (( $# > 0 )) || {
+      print -u2 "usage: autopilot deny \"exact command\""
+      return 2
+    }
+    local denied_command="$*"
+    python3 "$CRAPSH_PY" autopilot-allow \
+      --allowlist "$CRAPSH_AUTOPILOT_ALLOWLIST" \
+      --remove \
+      --command "$denied_command"
+    return $?
+  fi
 
   local script_file=""
   local backup_override=""

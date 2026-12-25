@@ -84,6 +84,45 @@ _GIT_READ_ONLY_SUBCOMMANDS = {
     "status",
 }
 _SHELL_CONTROL = re.compile(r"[;&|`$<>()]")
+_READ_ONLY_PIPE_READERS = {
+    "cut",
+    "grep",
+    "head",
+    "rg",
+    "sort",
+    "tail",
+    "uniq",
+    "wc",
+}
+
+
+def _simple_pipeline_is_deterministically_low_risk(text: str) -> bool:
+    """Allow one simple read-only pipeline with a bounded tail reader."""
+    parts = text.split("|")
+    if len(parts) != 2:
+        return False
+    source = parts[0].strip()
+    reader = parts[1].strip()
+    if not source or not reader:
+        return False
+    if not _simple_line_is_deterministically_low_risk(source):
+        return False
+    try:
+        reader_words = shlex.split(reader)
+    except ValueError:
+        return False
+    if not reader_words:
+        return False
+    executable = pathlib.PurePath(reader_words[0]).name
+    if executable not in _READ_ONLY_PIPE_READERS:
+        return False
+    if executable in {"head", "tail"}:
+        if any(
+            argument in {"-f", "--follow", "--follow=name"}
+            for argument in reader_words[1:]
+        ):
+            return False
+    return True
 
 
 def _simple_line_is_deterministically_low_risk(line: str) -> bool:
@@ -91,6 +130,8 @@ def _simple_line_is_deterministically_low_risk(line: str) -> bool:
     text = line.strip()
     if not text or text.startswith("#"):
         return True
+    if "|" in text:
+        return _simple_pipeline_is_deterministically_low_risk(text)
     if _SHELL_CONTROL.search(text):
         return False
     try:
@@ -144,6 +185,148 @@ def deterministic_low_risk(command: str) -> bool:
         _simple_line_is_deterministically_low_risk(line)
         for line in lines
     )
+
+
+def default_allowlist_path() -> pathlib.Path:
+    """Return the owner-private exact autopilot allowlist path."""
+    configured = os.environ.get("CRAPSH_AUTOPILOT_ALLOWLIST", "").strip()
+    if configured:
+        return pathlib.Path(configured).expanduser().resolve()
+    return (
+        pathlib.Path.home()
+        / ".local/state/crapsh/autopilot.allow.json"
+    ).resolve()
+
+
+def _prepare_allowlist_path(path: pathlib.Path) -> pathlib.Path:
+    """Reject symlinks and create an owner-only allowlist parent."""
+    resolved = path.expanduser().absolute()
+    if resolved.is_symlink():
+        raise BackupError(
+            f"autopilot allowlist must not be a symlink: {resolved}"
+        )
+    parent = resolved.parent
+    existed = parent.exists()
+    try:
+        parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if not existed:
+            parent.chmod(0o700)
+        if resolved.exists():
+            if not resolved.is_file():
+                raise BackupError(
+                    f"autopilot allowlist is not a file: {resolved}"
+                )
+    except OSError as error:
+        raise BackupError(
+            f"could not prepare autopilot allowlist: {error}"
+        ) from error
+    return resolved
+
+
+def list_allowed_commands(path: pathlib.Path | None = None) -> tuple[str, ...]:
+    """Read one exact allowlist in stable sorted order."""
+    allowlist = _prepare_allowlist_path(
+        path or default_allowlist_path()
+    )
+    if not allowlist.exists():
+        return ()
+    try:
+        payload = json.loads(
+            allowlist.read_text(encoding="utf-8", errors="strict")
+        )
+    except (
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        OSError,
+    ) as error:
+        raise BackupError(
+            f"could not read autopilot allowlist: {error}"
+        ) from error
+    if not isinstance(payload, list) or not all(
+        isinstance(command, str) for command in payload
+    ):
+        raise BackupError("autopilot allowlist must be a JSON string array")
+    commands = tuple(sorted(set(payload)))
+    return tuple(
+        command.strip()
+        for command in commands
+        if command.strip()
+    )
+
+
+def _write_allowlist(
+    path: pathlib.Path,
+    commands: set[str],
+) -> None:
+    """Atomically write one owner-only allowlist JSON file."""
+    allowlist = _prepare_allowlist_path(path)
+    payload = sorted(
+        command.strip()
+        for command in commands
+        if command.strip()
+    )
+    try:
+        temporary = allowlist.with_name(
+            f"{allowlist.name}.{os.getpid()}.tmp"
+        )
+        temporary.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=True) + "\n",
+            encoding="utf-8",
+        )
+        temporary.chmod(0o600)
+        temporary.replace(allowlist)
+        allowlist.chmod(0o600)
+    except OSError as error:
+        raise BackupError(
+            f"could not write autopilot allowlist: {error}"
+        ) from error
+
+
+def allow_command(command: str, path: pathlib.Path | None = None) -> bool:
+    """Add one exact command and report whether it changed."""
+    normalized = command.strip()
+    if not normalized:
+        raise BackupError("allowed command must not be empty")
+    if "\n" in normalized or "\r" in normalized:
+        raise BackupError("allowed command must be one line")
+    if len(normalized) > MAX_COMMAND_CHARS:
+        raise BackupError("allowed command is too long")
+    for pattern in _DENIED_PATTERNS:
+        if pattern.search(normalized):
+            raise BackupError(
+                "allowlist cannot approve a deterministically denied command"
+            )
+    allowlist = path or default_allowlist_path()
+    commands = set(list_allowed_commands(allowlist))
+    if normalized in commands:
+        return False
+    commands.add(normalized)
+    _write_allowlist(allowlist, commands)
+    return True
+
+
+def deny_command(command: str, path: pathlib.Path | None = None) -> bool:
+    """Remove one exact command and report whether it changed."""
+    normalized = command.strip()
+    if not normalized:
+        raise BackupError("denied command must not be empty")
+    allowlist = path or default_allowlist_path()
+    commands = set(list_allowed_commands(allowlist))
+    if normalized not in commands:
+        return False
+    commands.remove(normalized)
+    _write_allowlist(allowlist, commands)
+    return True
+
+
+def clear_allowlist(path: pathlib.Path | None = None) -> bool:
+    """Clear all exact allowed commands."""
+    allowlist = path or default_allowlist_path()
+    commands = list_allowed_commands(allowlist)
+    if not commands:
+        return False
+    _write_allowlist(allowlist, set())
+    return True
 
 
 class SandboxError(RuntimeError):
@@ -222,6 +405,7 @@ class AutopilotPolicy:
     """Fail-closed policy for commands proposed during autopilot."""
 
     risk_threshold: float = DEFAULT_RISK_THRESHOLD
+    allowlist: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         """Validate the minimum acceptable model confidence."""
@@ -245,6 +429,11 @@ class AutopilotPolicy:
                     False,
                     "command matches the deterministic deny policy",
                 )
+        if normalized in self.allowlist:
+            return PolicyDecision(
+                True,
+                "exactly allowed by the autopilot allowlist",
+            )
         confidence = float(risk.probabilities[risk.choice])
         if (
             risk.choice in {"read_only", "mutating"}

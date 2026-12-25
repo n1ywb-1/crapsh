@@ -73,6 +73,7 @@ autopilot_reasoning = true
 autopilot_max_tokens = 1024
 autopilot_backup = true
 autopilot_backup_dir = /home/jeff/.local/state/crapsh/autopilot-backups
+autopilot_allowlist = /home/jeff/.local/state/crapsh/autopilot.allow.json
 autopilot_key = ^Xa
 plan_after_command = false
 sf_after_command = false
@@ -123,6 +124,7 @@ export CRAPSH_AUTOPILOT_REASONING=1
 export CRAPSH_AUTOPILOT_MAX_TOKENS=1024
 export CRAPSH_AUTOPILOT_BACKUP=1
 export CRAPSH_AUTOPILOT_BACKUP_DIR=~/.local/state/crapsh/autopilot-backups
+export CRAPSH_AUTOPILOT_ALLOWLIST=~/.local/state/crapsh/autopilot.allow.json
 export CRAPSH_AUTOPILOT_KEY='^Xa'
 ```
 
@@ -651,6 +653,21 @@ autopilot --script /path/to/translated-plan.zsh \
 
 In the `plan` Neovim editor, `F3` provides the equivalent handoff for the
 current translated script.
+
+Repeatedly blocked but genuinely safe commands can be approved exactly:
+
+```sh
+autopilot allow "git diff --cached"
+autopilot allow --show
+autopilot deny "git diff --cached"
+autopilot allow --clear
+```
+
+Allow entries are exact, persistent, owner-only JSON state at
+`~/.local/state/crapsh/autopilot.allow.json` by default. They cannot approve
+commands matching the destructive, privileged, remote, package, disk, or other
+deterministically denied policy. They bypass Kev uncertainty only for the exact
+approved command.
 
 For every step, Crapsh:
 

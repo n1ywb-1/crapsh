@@ -151,6 +151,115 @@ class TestAutopilotPolicy(unittest.TestCase):
             policy.evaluate("do something ambiguous", uncertain).allowed
         )
 
+    def test_policy_allows_safe_find_pipeline_as_uncertain_unclear(
+        self,
+    ) -> None:
+        policy = autopilot.AutopilotPolicy(risk_threshold=0.75)
+        uncertain = autopilot.RiskDecision(
+            choice="unclear",
+            probabilities={
+                "read_only": 0.33,
+                "mutating": 0.15,
+                "destructive": 0.14,
+                "unclear": 0.38,
+            },
+        )
+        command = (
+            "find . -maxdepth 2 -name '*.py' "
+            "-not -path '*/.*' | head -50"
+        )
+        self.assertTrue(policy.evaluate(command, uncertain).allowed)
+
+    def test_exact_allowlist_bypasses_unclear_but_not_denylist(
+        self,
+    ) -> None:
+        policy = autopilot.AutopilotPolicy(
+            risk_threshold=0.75,
+            allowlist=frozenset(
+                {
+                    "find . -type d -name '.*' "
+                    "-prune -o -type f -name '*.py' -print",
+                }
+            ),
+        )
+        uncertain = autopilot.RiskDecision(
+            choice="unclear",
+            probabilities={
+                "read_only": 0.30,
+                "mutating": 0.12,
+                "destructive": 0.15,
+                "unclear": 0.43,
+            },
+        )
+        allowed = "find . -type d -name '.*' -prune -o -type f -name '*.py' -print"
+        self.assertTrue(policy.evaluate(allowed, uncertain).allowed)
+        denied = "rm -rf build"
+        denied_policy = autopilot.AutopilotPolicy(
+            risk_threshold=0.75,
+            allowlist=frozenset({denied}),
+        )
+        self.assertFalse(denied_policy.evaluate(denied, uncertain).allowed)
+
+    def test_allowlist_add_list_remove_and_clear_persist_owner_only(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            allowlist = pathlib.Path(tmp) / "autopilot.allow.json"
+            command = "git diff --cached"
+            added = autopilot.allow_command(command, allowlist)
+            self.assertTrue(added)
+            self.assertEqual(
+                autopilot.list_allowed_commands(allowlist),
+                (command,),
+            )
+            self.assertEqual(
+                allowlist.stat().st_mode & 0o777,
+                0o600,
+            )
+            removed = autopilot.deny_command(command, allowlist)
+            self.assertTrue(removed)
+            self.assertEqual(
+                autopilot.list_allowed_commands(allowlist),
+                (),
+            )
+
+    def test_crapsh_allow_command_cli_persists_and_lists(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            allowlist = pathlib.Path(tmp) / "autopilot.allow.json"
+            args = crapsh.build_parser().parse_args(
+                [
+                    "autopilot-allow",
+                    "--allowlist",
+                    str(allowlist),
+                    "--command",
+                    "git diff --cached",
+                ]
+            )
+            self.assertEqual(args.subcmd, "autopilot-allow")
+            rc = crapsh.main(
+                [
+                    "autopilot-allow",
+                    "--allowlist",
+                    str(allowlist),
+                    "--command",
+                    "git diff --cached",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                autopilot.list_allowed_commands(allowlist),
+                ("git diff --cached",),
+            )
+            autopilot.allow_command("git status", allowlist)
+            autopilot.allow_command("git diff --cached", allowlist)
+            autopilot.clear_allowlist(allowlist)
+            self.assertEqual(
+                autopilot.list_allowed_commands(allowlist),
+                (),
+            )
+
     def test_policy_never_overrides_high_destructive_probability(
         self,
     ) -> None:
@@ -446,6 +555,8 @@ class TestAutopilotPolicy(unittest.TestCase):
                 "--no-autopilot-backup",
                 "--autopilot-backup-dir",
                 "/tmp/crapsh-custom-backups",
+                "--autopilot-allowlist",
+                "/tmp/crapsh-autopilot.allow.json",
                 "--autopilot-key",
                 "^Xq",
             ]
@@ -479,6 +590,10 @@ class TestAutopilotPolicy(unittest.TestCase):
         self.assertEqual(
             environment["CRAPSH_AUTOPILOT_BACKUP_DIR"],
             "/tmp/crapsh-custom-backups",
+        )
+        self.assertEqual(
+            environment["CRAPSH_AUTOPILOT_ALLOWLIST"],
+            "/tmp/crapsh-autopilot.allow.json",
         )
         self.assertEqual(environment["CRAPSH_AUTOPILOT_KEY"], "^Xq")
 
@@ -965,6 +1080,42 @@ class TestAutopilotSandbox(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("autopilot: function", proc.stdout)
         self.assertIn("_crapsh_autopilot_widget", proc.stdout)
+
+    def test_zsh_autopilot_allow_and_deny_commands_persist(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            allowlist = root / "autopilot.allow.json"
+            real_client = pathlib.Path(__file__).with_name("crapsh.py")
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{real_client}"\n'
+                f'CRAPSH_AUTOPILOT_ALLOWLIST="{allowlist}"\n'
+                'autopilot allow "git diff --cached"\n'
+                'autopilot allow --show\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+                cwd=tmp,
+            )
+            allowlist_exists = allowlist.exists()
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        self.assertIn(
+            "git diff --cached",
+            proc.stdout,
+        )
+        self.assertTrue(
+            allowlist_exists,
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
 
     def test_zsh_autopilot_creates_backup_and_prints_end_report(
         self,

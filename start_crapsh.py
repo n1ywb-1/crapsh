@@ -71,6 +71,9 @@ BUILT_IN = {
     "autopilot_backup_dir": str(
         Path.home() / ".local/state/crapsh/autopilot-backups"
     ),
+    "autopilot_allowlist": str(
+        Path.home() / ".local/state/crapsh/autopilot.allow.json"
+    ),
     "autopilot_key": "^Xa",
 }
 
@@ -131,6 +134,7 @@ class LauncherSettings:
     autopilot_max_tokens: int
     autopilot_backup: bool
     autopilot_backup_dir: Path
+    autopilot_allowlist: Path
     autopilot_key: str
 
 
@@ -502,6 +506,14 @@ def load_settings(
             _effective(parser, "autopilot_backup_dir"),
         )
     ).expanduser().resolve()
+    autopilot_allowlist = Path(
+        _environment_override(
+            environment,
+            "CRAPSH_AUTOPILOT_ALLOWLIST",
+            getattr(parsed, "autopilot_allowlist", None),
+            _effective(parser, "autopilot_allowlist"),
+        )
+    ).expanduser().resolve()
     autopilot_key = _environment_override(
         environment,
         "CRAPSH_AUTOPILOT_KEY",
@@ -754,6 +766,7 @@ def load_settings(
             "on",
         },
         autopilot_backup_dir=autopilot_backup_dir,
+        autopilot_allowlist=autopilot_allowlist,
         autopilot_key=autopilot_key,
     )
 
@@ -867,6 +880,9 @@ def build_environment(
             autopilot_backup_dir=Path(
                 _effective(parser, "autopilot_backup_dir")
             ).expanduser().resolve(),
+            autopilot_allowlist=Path(
+                _effective(parser, "autopilot_allowlist")
+            ).expanduser().resolve(),
             autopilot_key=_effective(parser, "autopilot_key"),
         )
     else:
@@ -943,6 +959,9 @@ def build_environment(
             ),
             "CRAPSH_AUTOPILOT_BACKUP_DIR": str(
                 settings.autopilot_backup_dir
+            ),
+            "CRAPSH_AUTOPILOT_ALLOWLIST": str(
+                settings.autopilot_allowlist
             ),
             "CRAPSH_AUTOPILOT_KEY": settings.autopilot_key,
         }
@@ -1107,6 +1126,7 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     )
     parser.set_defaults(autopilot_backup=None)
     parser.add_argument("--autopilot-backup-dir", type=Path)
+    parser.add_argument("--autopilot-allowlist", type=Path)
     parser.add_argument("--autopilot-key")
     return parser.parse_args(arguments)
 

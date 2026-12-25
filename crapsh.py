@@ -3640,6 +3640,69 @@ def cmd_autopilot_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_autopilot_allow(args: argparse.Namespace) -> int:
+    """Manage one exact persistent autopilot allowlist."""
+    import autopilot
+
+    allowlist = pathlib.Path(
+        getattr(
+            args,
+            "allowlist",
+            os.environ.get(
+                "CRAPSH_AUTOPILOT_ALLOWLIST",
+                str(autopilot.default_allowlist_path()),
+            ),
+        )
+    ).expanduser().resolve()
+    try:
+        if getattr(args, "clear", False):
+            changed = autopilot.clear_allowlist(allowlist)
+            print(
+                json.dumps(
+                    {
+                        "changed": changed,
+                        "commands": [],
+                        "path": str(allowlist),
+                    }
+                )
+            )
+            return 0
+        if getattr(args, "list", False):
+            commands = autopilot.list_allowed_commands(allowlist)
+            print(
+                json.dumps(
+                    {
+                        "commands": list(commands),
+                        "path": str(allowlist),
+                    }
+                )
+            )
+            return 0
+        command = str(getattr(args, "command", "")).strip()
+        if not command:
+            raise autopilot.BackupError(
+                "usage: autopilot allow COMMAND | "
+                "autopilot deny COMMAND"
+            )
+        if getattr(args, "remove", False):
+            changed = autopilot.deny_command(command, allowlist)
+        else:
+            changed = autopilot.allow_command(command, allowlist)
+        print(
+            json.dumps(
+                {
+                    "changed": changed,
+                    "command": command,
+                    "path": str(allowlist),
+                }
+            )
+        )
+        return 0
+    except autopilot.BackupError as error:
+        print(f"[crapsh] {error}", file=sys.stderr)
+        return 1
+
+
 def cmd_autopilot_report(args: argparse.Namespace) -> int:
     """Print and persist one post-run workspace change report."""
     import autopilot
@@ -3803,8 +3866,28 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
             "CRAPSH_AUTOPILOT_RISK_THRESHOLD",
             str(autopilot.DEFAULT_RISK_THRESHOLD),
         )
+        try:
+            allowed_commands = frozenset(
+                autopilot.list_allowed_commands()
+            )
+        except autopilot.BackupError as error:
+            print(
+                json.dumps(
+                    {
+                        "node": node_name,
+                        "status": "blocked",
+                        "reason": f"Autopilot allowlist unavailable: {error}",
+                        "action": {
+                            "label": proposal.label,
+                            "cmd": display_command,
+                        },
+                    }
+                )
+            )
+            return 0
         policy = autopilot.AutopilotPolicy(
             risk_threshold=float(threshold_raw),
+            allowlist=allowed_commands,
         )
         decision = policy.evaluate(proposal.command, risk)
     except (RuntimeError, ValueError) as error:
@@ -3914,6 +3997,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=pathlib.Path,
         default=pathlib.Path("/usr/bin/zsh"),
     )
+    p_autopilot_allow = sub.add_parser("autopilot-allow")
+    p_autopilot_allow.add_argument(
+        "--allowlist",
+        type=pathlib.Path,
+    )
+    allow_action = p_autopilot_allow.add_mutually_exclusive_group()
+    allow_action.add_argument("--remove", action="store_true")
+    allow_action.add_argument("--list", action="store_true")
+    allow_action.add_argument("--clear", action="store_true")
+    p_autopilot_allow.add_argument("--command", default="")
     p_autopilot_backup = sub.add_parser("autopilot-backup")
     p_autopilot_backup.add_argument("--cwd", required=True)
     p_autopilot_backup.add_argument(
@@ -4045,6 +4138,8 @@ def main(argv: list[str] | None = None) -> int:
         return memory.main(args.memory_args)
     if args.subcmd == "autopilot-run":
         return cmd_autopilot_run(args)
+    if args.subcmd == "autopilot-allow":
+        return cmd_autopilot_allow(args)
     if args.subcmd == "autopilot-backup":
         return cmd_autopilot_backup(args)
     if args.subcmd == "autopilot-report":
