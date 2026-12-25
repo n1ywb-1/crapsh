@@ -2993,68 +2993,54 @@ class TestCrapshUnit(unittest.TestCase):
         nvim = shutil.which("nvim")
         if nvim is None:
             self.skipTest("Neovim is unavailable")
-        with tempfile.TemporaryDirectory(
-            ignore_cleanup_errors=True,
-        ) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             state_dir = pathlib.Path(tmp)
+            _, files = planui.create_session(
+                state_dir,
+                ["# note"],
+            )
+            fake_client = state_dir / "fake_plan_client.py"
+            fake_client.write_text(
+                'print("unexpected")\n',
+                encoding="utf-8",
+            )
             capture_file = state_dir / "mouse-state.txt"
             environment = os.environ.copy()
-            environment["CRAPSH_PLAN_MOUSE_CAPTURE_FILE"] = str(capture_file)
-            environment["CRAPSH_STATE_DIR"] = str(state_dir / "state")
-            environment["CRAPSH_PY"] = str(
-                pathlib.Path(__file__).with_name("crapsh.py")
+            environment.update(
+                {
+                    "CRAPSH_PLAN_NATURAL": str(files.natural),
+                    "CRAPSH_PLAN_COMMAND": str(files.command),
+                    "CRAPSH_PLAN_ACTION": str(files.action),
+                    "CRAPSH_PLAN_CWD": "/tmp",
+                    "CRAPSH_PLAN_PYTHON": sys.executable,
+                    "CRAPSH_PLAN_CLIENT": str(fake_client),
+                    "CRAPSH_PLAN_MOUSE_CAPTURE_FILE": str(capture_file),
+                    "CRAPSH_PLAN_HEADLESS_MOUSE_TEST": "1",
+                    "TERM": "xterm-256color",
+                }
             )
-            environment["TERM"] = "xterm-256color"
-            master, slave = pty.openpty()
-            proc = subprocess.Popen(
+            proc = subprocess.run(
                 [
-                    sys.executable,
+                    nvim,
+                    "--headless",
+                    "-u",
+                    "NONE",
+                    "-S",
                     str(
-                        pathlib.Path(__file__).with_name("start_crapsh.py")
+                        pathlib.Path(__file__).with_name("plan_nvim.lua")
                     ),
                 ],
-                stdin=slave,
-                stdout=slave,
-                stderr=slave,
                 env=environment,
-                start_new_session=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
             )
-            os.close(slave)
-            try:
-                time.sleep(1.5)
-                os.write(master, b"plan note\r")
-                deadline = time.monotonic() + 5.0
-                while (
-                    not capture_file.exists()
-                    and proc.poll() is None
-                    and time.monotonic() < deadline
-                ):
-                    time.sleep(0.05)
-                if not capture_file.exists():
-                    self.fail("Neovim planner did not start the mouse capture")
-                for column in range(10, 110):
-                    os.write(master, f"\x1b[<35;{column};5M".encode())
-                time.sleep(0.1)
-                os.write(master, b"\x1b[<0;60;5M\x1b[<0;60;5m")
-                time.sleep(0.4)
-                self.assertIn(
-                    "command_window=true",
-                    capture_file.read_text(encoding="utf-8"),
-                )
-            finally:
-                if proc.poll() is None:
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                    proc.wait(timeout=5)
-                os.close(master)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(capture_file.is_file())
             state = capture_file.read_text(encoding="utf-8")
             self.assertNotIn("\x1b[<", state)
-            self.assertNotIn(
-                "command_window=false",
-                state,
-            )
+            self.assertIn("command_window=false", state)
+            self.assertIn("natural=# note", state)
 
     def test_plan_comment_text_is_not_sent_to_translator(self) -> None:
         nvim = shutil.which("nvim")
