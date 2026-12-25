@@ -337,6 +337,13 @@ def run_live_snapshot(
             encoding="utf-8",
         )
         fake_client.chmod(0o700)
+        isolated_zsh = temp / "isolated_zsh"
+        isolated_zsh.write_text(
+            "#!/bin/sh\n"
+            "exec /usr/bin/zsh -d \"$@\"\n",
+            encoding="utf-8",
+        )
+        isolated_zsh.chmod(0o700)
 
         parent_zdotdir = temp / "parent-zdotdir"
         parent_zdotdir.mkdir(mode=0o700)
@@ -393,6 +400,7 @@ def run_live_snapshot(
             "CRAPSH_WARM_ON_START=0",
             "CRAPSH_TEST_CONTEXT=ctx=42/32768",
             "zsh",
+            "-d",
             "-i",
         ]
         result = tmux_command(
@@ -424,6 +432,7 @@ def run_live_snapshot(
                 "--context-gauge-on "
                 f'--py "{fake_client}" '
                 f'--plugin "{REPOSITORY_ROOT / "crapsh.zsh"}" '
+                f'--shell "{isolated_zsh}" '
                 f'--state-dir "{state_dir}"'
             )
             tmux_command(
