@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 import argparse
 from contextlib import redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -615,6 +616,19 @@ class TestAutopilotSandbox(unittest.TestCase):
                 backups.stat().st_mode & 0o777,
                 0o700,
             )
+            second = autopilot.create_workspace_backup(
+                workspace=source,
+                backup_root=backups,
+            )
+            self.assertTrue(second.incremental)
+            self.assertEqual(
+                (backup / "tracked.txt").stat().st_ino,
+                (second.path / "tracked.txt").stat().st_ino,
+            )
+            self.assertEqual(
+                (backup / ".git" / "HEAD").stat().st_ino,
+                (second.path / ".git" / "HEAD").stat().st_ino,
+            )
 
     def test_workspace_backup_rejects_destination_inside_workspace(
         self,
@@ -627,6 +641,52 @@ class TestAutopilotSandbox(unittest.TestCase):
                     workspace=workspace,
                     backup_root=workspace / "backups",
                 )
+
+    def test_workspace_backup_is_incremental_after_first_snapshot(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workspace = root / "workspace"
+            backups = root / "backups"
+            workspace.mkdir()
+            unchanged = workspace / "unchanged.txt"
+            changed = workspace / "changed.txt"
+            unchanged.write_text("stable\n", encoding="utf-8")
+            changed.write_text("before\n", encoding="utf-8")
+
+            first = autopilot.create_workspace_backup(
+                workspace=workspace,
+                backup_root=backups,
+            )
+            changed.write_text("after\n", encoding="utf-8")
+            second = autopilot.create_workspace_backup(
+                workspace=workspace,
+                backup_root=backups,
+            )
+
+            self.assertFalse(first.incremental)
+            self.assertTrue(second.incremental)
+            self.assertEqual(
+                (first.path / "unchanged.txt").stat().st_ino,
+                (second.path / "unchanged.txt").stat().st_ino,
+            )
+            self.assertNotEqual(
+                (first.path / "changed.txt").stat().st_ino,
+                (second.path / "changed.txt").stat().st_ino,
+            )
+            self.assertEqual(
+                hashlib.sha256(
+                    (first.path / "changed.txt").read_bytes()
+                ).hexdigest(),
+                hashlib.sha256(b"before\n").hexdigest(),
+            )
+            self.assertEqual(
+                hashlib.sha256(
+                    (second.path / "changed.txt").read_bytes()
+                ).hexdigest(),
+                hashlib.sha256(b"after\n").hexdigest(),
+            )
 
     def test_workspace_change_report_compares_backup_to_current_files(
         self,
@@ -971,7 +1031,7 @@ class TestAutopilotSandbox(unittest.TestCase):
             report_called,
             f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
         )
-        self.assertIn("Backup:", proc.stdout)
+        self.assertIn("Backup (full):", proc.stdout)
         self.assertIn("Changes: added=1  modified=1  removed=0", proc.stdout)
         self.assertIn("added: new.txt", proc.stdout)
 

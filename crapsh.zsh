@@ -600,8 +600,15 @@ autopilot() {
           print -u2 "[crapsh autopilot] Invalid backup response"
           return 1
         fi
+        local backup_mode=""
+        backup_mode="$(
+          _crapsh_autopilot_field \
+            "$(cat -- "$backup_output" 2>/dev/null)" \
+            mode
+        )" || backup_mode="full"
         print -P \
-          "%F{green}[crapsh autopilot]%f Backup: $backup_path"
+          "%F{green}[crapsh autopilot]%f Backup (${backup_mode}): " \
+            "$backup_path"
         rm -f -- "$backup_output"
         ;;
       0|false|no|off) ;;

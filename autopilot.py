@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import datetime
 import filecmp
+import hashlib
 import json
 import os
 import pathlib
@@ -159,6 +160,7 @@ class BackupResult:
 
     path: pathlib.Path
     repository: bool
+    incremental: bool
 
 
 @dataclass(frozen=True)
@@ -484,6 +486,95 @@ def _run_backup_git(arguments: list[str]) -> subprocess.CompletedProcess[str]:
     return completed
 
 
+def _run_backup_rsync(arguments: list[str]) -> None:
+    """Run one local rsync snapshot command with fail-closed status."""
+    completed = subprocess.run(
+        ["/usr/bin/rsync", *arguments],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip()
+        raise BackupError(
+            f"rsync backup command failed: "
+            f"{detail or completed.returncode}"
+        )
+
+
+def _git_head(repository: pathlib.Path) -> str:
+    """Return one repository HEAD hash, or an empty value before first commit."""
+    completed = subprocess.run(
+        [
+            "/usr/bin/git",
+            "-C",
+            str(repository),
+            "rev-parse",
+            "--verify",
+            "HEAD",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
+def _workspace_backup_area(
+    backup_root: pathlib.Path,
+    workspace: pathlib.Path,
+) -> tuple[pathlib.Path, pathlib.Path]:
+    """Return this workspace's private snapshot directory and latest marker."""
+    digest = hashlib.sha256(
+        str(workspace).encode("utf-8")
+    ).hexdigest()[:16]
+    safe_name = re.sub(
+        r"[^A-Za-z0-9_.-]+",
+        "-",
+        workspace.name,
+    ).strip("-.") or "workspace"
+    project_area = backup_root / f"{safe_name}-{digest}"
+    snapshots = project_area / "snapshots"
+    snapshots.mkdir(parents=True, mode=0o700, exist_ok=True)
+    snapshots.chmod(0o700)
+    project_area.chmod(0o700)
+    return snapshots, project_area / "latest"
+
+
+def _previous_snapshot(latest: pathlib.Path, snapshots: pathlib.Path) -> pathlib.Path | None:
+    """Resolve and validate one previous snapshot marker."""
+    if not latest.exists() and not latest.is_symlink():
+        return None
+    if not latest.is_symlink():
+        raise BackupError(f"latest snapshot marker is not a symlink: {latest}")
+    previous = latest.resolve()
+    if not previous.is_relative_to(snapshots.resolve()) or not previous.is_dir():
+        raise BackupError(f"latest snapshot marker is invalid: {latest}")
+    return previous
+
+
+def _rsync_tree(
+    source: pathlib.Path,
+    destination: pathlib.Path,
+    previous: pathlib.Path | None,
+) -> None:
+    """Copy one worktree through rsync, hardlinking unchanged prior files."""
+    destination.mkdir(parents=True, mode=0o700, exist_ok=True)
+    arguments = [
+        "--archive",
+        "--hard-links",
+        "--delete",
+        "--checksum",
+        "--exclude=/.git",
+    ]
+    if previous is not None:
+        arguments.append(f"--link-dest={previous}")
+    arguments.extend((f"{source}/", f"{destination}/"))
+    _run_backup_rsync(arguments)
+
+
 def create_workspace_backup(
     *,
     workspace: pathlib.Path,
@@ -506,12 +597,17 @@ def create_workspace_backup(
     try:
         resolved_backup_root.mkdir(parents=True, mode=0o700, exist_ok=True)
         resolved_backup_root.chmod(0o700)
+        snapshots, latest = _workspace_backup_area(
+            resolved_backup_root,
+            project_root,
+        )
+        previous = _previous_snapshot(latest, snapshots)
         timestamp = datetime.datetime.now(
             datetime.UTC
         ).strftime("%Y%m%dT%H%M%SZ")
         prefix = f"{timestamp}-{os.getpid()}-"
         session = pathlib.Path(
-            tempfile.mkdtemp(prefix=prefix, dir=resolved_backup_root)
+            tempfile.mkdtemp(prefix=prefix, dir=snapshots)
         )
         session.chmod(0o700)
     except OSError as error:
@@ -520,8 +616,27 @@ def create_workspace_backup(
     destination = session / "workspace"
     marker = project_root / ".git"
     repository = marker.exists()
+    incremental = previous is not None
     try:
-        if repository:
+        if (
+            repository
+            and previous is not None
+            and (previous / ".git").is_dir()
+            and _git_head(project_root) == _git_head(previous)
+        ):
+            (destination / ".git").mkdir(parents=True, exist_ok=True)
+            _run_backup_rsync(
+                [
+                    "--archive",
+                    "--hard-links",
+                    "--delete",
+                    "--checksum",
+                    f"--link-dest={previous / '.git'}",
+                    f"{previous / '.git'}/",
+                    f"{destination / '.git'}/",
+                ]
+            )
+        elif repository:
             _run_backup_git(
                 [
                     "clone",
@@ -531,37 +646,23 @@ def create_workspace_backup(
                     str(destination),
                 ]
             )
-            head = subprocess.run(
-                [
-                    "/usr/bin/git",
-                    "-C",
-                    str(destination),
-                    "rev-parse",
-                    "--verify",
-                    "HEAD",
-                ],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=30,
+        if repository and _git_head(destination):
+            _run_backup_git(
+                ["-C", str(destination), "read-tree", "HEAD"]
             )
-            if head.returncode == 0:
-                _run_backup_git(
-                    ["-C", str(destination), "read-tree", "HEAD"]
-                )
-            shutil.copytree(
-                project_root,
-                destination,
-                dirs_exist_ok=True,
-                symlinks=True,
-                ignore=shutil.ignore_patterns(".git"),
-            )
-        else:
-            shutil.copytree(
-                project_root,
-                destination,
-                symlinks=True,
-            )
+        _rsync_tree(
+            project_root,
+            destination,
+            previous,
+        )
+        latest_temporary = latest.with_name(
+            f"{latest.name}.{os.getpid()}.tmp"
+        )
+        latest_temporary.symlink_to(
+            destination.relative_to(latest.parent),
+            target_is_directory=True,
+        )
+        latest_temporary.replace(latest)
     except (
         BackupError,
         OSError,
@@ -576,7 +677,11 @@ def create_workspace_backup(
                 f"{error}; {cleanup_error}"
             ) from error
         raise BackupError(f"workspace backup failed: {error}") from error
-    return BackupResult(path=destination, repository=repository)
+    return BackupResult(
+        path=destination,
+        repository=repository,
+        incremental=incremental,
+    )
 
 
 def _workspace_files(root: pathlib.Path) -> dict[str, pathlib.Path]:

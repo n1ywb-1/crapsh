@@ -3325,6 +3325,8 @@ def cmd_autopilot_backup(args: argparse.Namespace) -> int:
             {
                 "path": str(result.path),
                 "repository": result.repository,
+                "incremental": result.incremental,
+                "mode": "incremental" if result.incremental else "full",
             }
         )
     )

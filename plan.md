@@ -59,6 +59,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
   commands, bounded by a low destructive probability
 - five-second cancellable action countdown and three-strike failure limits
 - automatic owner-private workspace backup before the first autopilot request
+- full first backup plus rsync `--link-dest` incremental snapshots
 - end-of-run added/modified/removed report compared to the backup
 - Bubblewrap execution through `sf`, with isolated network, hidden home state,
   read-only system files, and one writable workspace

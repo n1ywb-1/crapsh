@@ -20,6 +20,7 @@ upstream, see 'push.autoSetupRemote' in 'git help config'.
 
 - Zsh
 - Python 3
+- rsync
 - Bubblewrap (`bwrap`) for explicit autopilot execution
 - Lemur `llama-server` at `http://127.0.0.1:8080`
 - Optional: `fzf`
@@ -562,8 +563,15 @@ For a Git repository, it creates an independent local clone without hardlinks,
 initializes the clone's index from `HEAD`, and copies the current tracked,
 modified, ignored, and untracked files over the checked-out contents. This
 preserves a standalone recovery copy even when the original is a submodule or
-linked worktree. If backup creation fails, autopilot starts no model request
-and executes no action.
+linked worktree. Later snapshots use local `rsync --link-dest` so unchanged
+files and unchanged Git metadata are hardlinked to the previous snapshot,
+while changed files become independent copies. Hardlinks exist only between
+private backup snapshots, never with the original workspace. A different
+`latest` snapshot is retained for every workspace path.
+
+If backup creation fails, autopilot starts no model request and executes no
+action. The first snapshot prints `Backup (full)`; later snapshots print
+`Backup (incremental)`.
 
 The backup directory is mode `0700`. The default is
 `~/.local/state/crapsh/autopilot-backups`, outside the repository and below the
