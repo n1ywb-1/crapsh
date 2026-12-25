@@ -55,7 +55,7 @@ mkdir -p "$CRAPSH_STATE_DIR"
 # Commands we never capture: interactive, privileged, remote, or interpreter-heavy.
 typeset -ga CRAPSH_DENYLIST=(
   vim nano nvim vi emacs pico less more most man
-  plan ask gen maybe risk triage model qa autopilot
+  plan ask gen maybe risk triage model qa change-review autopilot
   top htop btop iotop glances watch
   screen tmux crontab
   sudo su doas pkexec visudo passwd chage
@@ -1345,6 +1345,125 @@ triage() {
     cat -- "$triage_output"
   fi
   rm -f -- "$triage_output"
+  [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+  return $spinner_rc
+}
+
+change-review() {
+  local piped_context_file=""
+  local -a stdin_args=()
+  if [[ ! -t 0 ]]; then
+    piped_context_file="${CRAPSH_STATE_DIR}/change-review.stdin.$$.txt"
+    cat > "$piped_context_file"
+    if [[ -s "$piped_context_file" ]]; then
+      stdin_args=(--stdin-file "$piped_context_file")
+    else
+      rm -f -- "$piped_context_file"
+      piped_context_file=""
+    fi
+  fi
+
+  local scoped_staged=0
+  local scoped_working=0
+  local request=""
+  local -a file_args=()
+  local -a request_parts=()
+  while (( $# > 0)); do
+    case "$1" in
+      --staged)
+        scoped_staged=1
+        shift
+        ;;
+      --working)
+        scoped_working=1
+        shift
+        ;;
+      --request)
+        (( $# >= 2 )) || {
+          print -u2 "usage: change-review [--staged|--working] [--request TEXT] [file...]"
+          [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+          return 2
+        }
+        request="$2"
+        shift 2
+        ;;
+      --file)
+        (( $# >= 2 )) || {
+          print -u2 "usage: change-review [--staged|--working] [--request TEXT] [file...]"
+          [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+          return 2
+        }
+        file_args+=(--file "$2")
+        shift 2
+        ;;
+      -*)
+        print -u2 "change-review: unknown option: $1"
+        [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+        return 2
+        ;;
+      *)
+        if [[ -f "$1" || "$1" == */* ]]; then
+          file_args+=(--file "$1")
+        else
+          request_parts+=("$1")
+        fi
+        shift
+        ;;
+    esac
+  done
+  if [[ -z "$request" && ${#request_parts[@]} > 0 ]]; then
+    request="${(j: :)request_parts}"
+  fi
+
+  local -a scope_args=()
+  (( scoped_staged == 1 )) && scope_args+=(--staged)
+  (( scoped_working == 1 )) && scope_args+=(--working)
+
+  local review_output="${CRAPSH_STATE_DIR}/change-review.$$.out"
+  _crapsh_run_spinner "$review_output" "crapsh: reviewing changes" \
+    python3 "$CRAPSH_PY" change-review \
+    --cwd "$PWD" \
+    --request "$request" \
+    "${scope_args[@]}" \
+    "${file_args[@]}" \
+    "${stdin_args[@]}"
+  local spinner_rc=$?
+  if (( spinner_rc == 0 )) && [[ -s "$review_output" ]]; then
+    python3 -c '
+import json
+import sys
+
+try:
+    data = json.load(sys.stdin)
+except (json.JSONDecodeError, UnicodeDecodeError):
+    raise SystemExit(2)
+print("[crapsh change-review] " + str(data.get("summary", "Review complete")))
+print("scope=" + str(data.get("scope", "(none)")))
+findings = data.get("findings")
+if not isinstance(findings, list):
+    findings = []
+for finding in findings:
+    if not isinstance(finding, dict):
+        continue
+    severity = str(finding.get("severity", "medium"))
+    file_name = str(finding.get("file", "(piped context)"))
+    line = finding.get("line", 0)
+    location = file_name
+    if isinstance(line, int) and line > 0:
+        location += ":" + str(line)
+    message = str(finding.get("message", "")).strip()
+    if message:
+        print(f"[{severity}] {location} — {message}")
+    fix = str(finding.get("fix", "")).strip()
+    if fix:
+        print("  Fix: " + fix)
+' < "$review_output"
+    local format_rc=$?
+    if (( format_rc != 0)); then
+      print -u2 "[crapsh] Invalid change-review response"
+    fi
+  fi
+  rm -f -- "$review_output"
   [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
   return $spinner_rc
 }

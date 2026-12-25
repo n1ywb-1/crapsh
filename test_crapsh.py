@@ -1978,6 +1978,167 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn(str(source), prompt)
         self.assertIn("def broken(", prompt)
 
+    def test_change_review_parser_accepts_scope_files_and_request(self) -> None:
+        args = crapsh.build_parser().parse_args(
+            [
+                "change-review",
+                "--staged",
+                "--request",
+                "review security and error handling",
+                "crapsh.py",
+            ]
+        )
+        self.assertEqual(args.subcmd, "change-review")
+        self.assertTrue(args.staged)
+        self.assertFalse(args.working)
+        self.assertEqual(
+            args.request,
+            "review security and error handling",
+        )
+        self.assertEqual(args.named_files, [])
+        self.assertEqual(args.named_files_extra, ["crapsh.py"])
+
+    def test_change_review_uses_staged_diff_before_working_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = (
+                "diff --git a/a.py b/a.py\n"
+                "--- a/a.py\n"
+                "+++ b/a.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+            )
+            working = (
+                "diff --git a/b.py b/b.py\n"
+                "--- a/b.py\n"
+                "+++ b/b.py\n"
+                "@@ -1 +1 @@\n"
+                "-y = 1\n"
+                "+y = 2\n"
+            )
+            with mock.patch(
+                "crapsh.subprocess.run",
+                side_effect=[
+                    subprocess.CompletedProcess(
+                        ["git", "diff", "--cached", "--quiet"],
+                        1,
+                        "",
+                        "",
+                    ),
+                    subprocess.CompletedProcess(
+                        ["git", "diff", "--cached"],
+                        0,
+                        staged,
+                        "",
+                    ),
+                ],
+            ):
+                diff_text, label = crapsh.build_change_review_diff(
+                    tmp,
+                    staged=False,
+                    working=False,
+                    named_files=[],
+                )
+            self.assertIn("a.py", diff_text)
+            self.assertNotIn("b.py", diff_text)
+            self.assertEqual(label, "staged")
+
+    def test_zsh_change_review_alias_forwards_scope_and_piped_diff(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = pathlib.Path(tmp) / "fake_crapsh.py"
+            args_marker = pathlib.Path(tmp) / "args.txt"
+            piped_marker = pathlib.Path(tmp) / "piped.txt"
+            fake_client.write_text(
+                (
+                    'import pathlib\n'
+                    'import sys\n'
+                    f'open("{args_marker}", "w").write(" ".join(sys.argv[1:]))\n'
+                    'stdin_file = pathlib.Path('
+                    'sys.argv[sys.argv.index("--stdin-file") + 1])\n'
+                    f'open("{piped_marker}", "w").write(stdin_file.read_text())\n'
+                    'print(json.dumps({"summary":"Review complete.","findings":[]}) '
+                    'if False else "")\n'
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                'printf "diff --git a/a.py b/a.py\\n" '
+                '| change-review --staged "review security"\\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            arguments = args_marker.read_text(encoding="utf-8")
+            piped = piped_marker.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("change-review --cwd", arguments)
+        self.assertIn("--staged", arguments)
+        self.assertIn("--request review security", arguments)
+        self.assertIn("--stdin-file", arguments)
+        self.assertIn("diff --git", piped)
+
+    def test_local_change_review_returns_findings_without_actions(self) -> None:
+        node = crapsh.Node(
+            "lemur",
+            "http://127.0.0.1:8080",
+            "qwen4-swift-iq4-xs",
+            300.0,
+            "openai",
+        )
+        args = argparse.Namespace(
+            cwd="/tmp/project",
+            request="review security",
+            stdin_file=None,
+            named_files=[],
+            staged=True,
+            working=False,
+        )
+        review_json = json.dumps(
+            {
+                "summary": "One high-risk issue found.",
+                "findings": [
+                    {
+                        "severity": "high",
+                        "file": "src/api.py",
+                        "line": 42,
+                        "message": "Unbounded request body.",
+                        "fix": "Enforce a maximum body size.",
+                    }
+                ],
+            }
+        )
+        with (
+            mock.patch(
+                "crapsh.build_change_review_diff",
+                return_value=(
+                    "diff --git a/src/api.py b/src/api.py\n"
+                    "@@ -40,3 +40,3 @@\n",
+                    "staged",
+                ),
+            ),
+            mock.patch(
+                "crapsh.generate_local",
+                return_value=(review_json, "lemur"),
+            ),
+            mock.patch("crapsh.capture_memory"),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = crapsh.cmd_change_review(node, args)
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["summary"], "One high-risk issue found.")
+        self.assertEqual(data["findings"][0]["severity"], "high")
+        self.assertNotIn("actions", data)
+
     def test_qa_missing_file_returns_explicit_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             args = argparse.Namespace(

@@ -42,6 +42,8 @@ QA_FILE_MAX_BYTES = 200000
 QA_FILE_CONTEXT_MAX_CHARS = 30000
 QA_PIPED_CONTEXT_MAX_CHARS = 24000
 QA_MAX_FILES = 20
+CHANGE_REVIEW_DIFF_MAX_BYTES = 300000
+CHANGE_REVIEW_CONTEXT_MAX_CHARS = 60000
 MENU_CANDIDATE_LIMIT = 4
 MENU_DEFAULT_MAX_TOKENS = 512
 AUTOPILOT_SCRIPT_MAX_BYTES = 200000
@@ -242,6 +244,7 @@ def load_config() -> Node:
         "log_summary": os.environ.get("CRAPSH_SUMMARIZE_MODEL", "").strip(),
         "shell_question": os.environ.get("CRAPSH_ASK_MODEL", "").strip(),
         "code_generation": os.environ.get("CRAPSH_GEN_MODEL", "").strip(),
+        "code_review": os.environ.get("CRAPSH_REVIEW_MODEL", "").strip(),
     }
     menu_max_tokens_raw = os.environ.get(
         "CRAPSH_MENU_MAX_TOKENS",
@@ -2104,6 +2107,73 @@ def run_builtin_qa(
     return findings
 
 
+def bound_change_review_diff(diff_text: str) -> str:
+    """Bound diff context while preserving enough patch structure for review."""
+    text = diff_text.strip()
+    if len(text) <= CHANGE_REVIEW_DIFF_MAX_BYTES:
+        return text
+    marker = "[... change-review diff truncated ...]\n"
+    suffix = text[-(
+        CHANGE_REVIEW_DIFF_MAX_BYTES - len(marker)
+    ):]
+    return marker + suffix
+
+
+def build_change_review_diff(
+    cwd: str,
+    *,
+    staged: bool,
+    working: bool,
+    named_files: list[str],
+) -> tuple[str, str]:
+    """Build a bounded staged, working, or named-file review context."""
+    root = pathlib.Path(cwd).resolve()
+    if named_files:
+        file_context, _ = build_qa_file_context(named_files, str(root))
+        return (
+            bound_change_review_diff(file_context),
+            "files",
+        )
+
+    git = shutil.which("git")
+    if git is None:
+        raise ValueError("Git is unavailable")
+    if staged:
+        scope = ["diff", "--cached"]
+        label = "staged"
+    elif working:
+        scope = ["diff"]
+        label = "working"
+    else:
+        check = subprocess.run(
+            [git, "-C", str(root), "diff", "--cached", "--quiet"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if check.returncode == 1:
+            scope = ["diff", "--cached"]
+            label = "staged"
+        else:
+            scope = ["diff"]
+            label = "working"
+    result = subprocess.run(
+        [git, "-C", str(root), *scope],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or "git diff failed"
+        raise ValueError(detail)
+    return (
+        bound_change_review_diff(result.stdout),
+        label,
+    )
+
+
 def build_qa_file_context(
     files: list[str],
     cwd: str,
@@ -3314,6 +3384,160 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
+    """Review one bounded staged/working diff or named file set."""
+    try:
+        piped_context = read_piped_context(args)
+    except ValueError as error:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "summary": "",
+                    "findings": [],
+                    "reason": str(error),
+                }
+            )
+        )
+        return 1
+
+    named_files = list(getattr(args, "named_files", []))
+    named_files.extend(
+        list(getattr(args, "named_files_extra", []))
+    )
+    try:
+        if piped_context:
+            review_context = bound_change_review_diff(piped_context)
+            scope = "piped"
+        elif named_files:
+            review_context, scope = build_change_review_diff(
+                str(getattr(args, "cwd", ".")),
+                staged=bool(getattr(args, "staged", False)),
+                working=bool(getattr(args, "working", False)),
+                named_files=named_files,
+            )
+        else:
+            review_context, scope = build_change_review_diff(
+                str(getattr(args, "cwd", ".")),
+                staged=bool(getattr(args, "staged", False)),
+                working=bool(getattr(args, "working", False)),
+                named_files=[],
+            )
+    except ValueError as error:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "summary": "",
+                    "findings": [],
+                    "reason": str(error),
+                }
+            )
+        )
+        return 1
+
+    if not review_context:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "summary": "No changes found to review.",
+                    "findings": [],
+                    "scope": scope,
+                }
+            )
+        )
+        return 0
+
+    system = (
+        "You are a senior code reviewer. Inspect only the supplied diff or "
+        "named text files. Perform a read-only review for correctness, "
+        "regressions, security, error handling, tests, API compatibility, "
+        "concurrency, data loss, and shell safety. Prefer high-confidence "
+        "findings grounded in the supplied context. Do not recommend or "
+        "execute shell actions. Return ONLY JSON in this shape: "
+        '{"summary": "short review summary", "findings": '
+        '[{"severity": "critical|high|medium|low|info", '
+        '"file": "path", "line": 1, "message": "specific defect", '
+        '"fix": "safe corrective guidance"}]}.'
+    )
+    request = str(getattr(args, "request", "")).strip()
+    prompt = (
+        "Code change review scope\n"
+        f"scope: {scope}\n"
+        f"cwd: {getattr(args, 'cwd', '.')}\n"
+        f"focus: {request or '(none)'}\n"
+        f"review_context:\n{review_context or '(none)'}"
+    )
+    prompt = append_retrieved_memory(
+        prompt,
+        "code review " + (request or scope),
+        str(getattr(args, "cwd", ".")),
+    )
+    try:
+        raw, node_name = generate_local(
+            node,
+            prompt,
+            system,
+            json_mode=True,
+            task="code_review",
+            routing_context={
+                "cwd": getattr(args, "cwd", "."),
+                "scope": scope,
+                "request": request,
+                "named_files": named_files,
+                "diff": review_context,
+            },
+        )
+        parsed = parse_json_object(raw)
+        summary = str(parsed.get("summary", "")).strip()
+        findings = clean_qa_findings(parsed.get("findings"))
+    except Exception as error:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "summary": "",
+                    "findings": [],
+                    "scope": scope,
+                    "reason": str(error),
+                }
+            )
+        )
+        return 1
+    if not summary:
+        summary = (
+            "No high-confidence review findings were reported."
+            if not findings
+            else "Change review found issues requiring attention."
+        )
+    print(
+        json.dumps(
+            {
+                "node": node_name,
+                "summary": summary,
+                "findings": findings,
+                "scope": scope,
+            }
+        )
+    )
+    capture_memory(
+        source="crapsh",
+        feature="change_review",
+        kind="outcome",
+        workspace=str(getattr(args, "cwd", ".")),
+        summary=(
+            f"Reviewed {scope} changes. {summary} "
+            f"Findings={len(findings)}."
+        ),
+        tags=("code_review", scope),
+        files=tuple(named_files),
+        outcome="complete",
+        model=node.model,
+    )
+    return 0
+
+
 def cmd_qa(node: Node, args: argparse.Namespace) -> int:
     """Run read-only QA review across files and piped context."""
     files = list(getattr(args, "files", []))
@@ -4320,6 +4544,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_triage.add_argument("--git-status", default="")
     p_triage.add_argument("--history", default="")
     p_triage.add_argument("--output-tail", default="")
+    p_change_review = sub.add_parser("change-review")
+    p_change_review.add_argument("--cwd", default=".")
+    p_change_review.add_argument("--stdin-file", type=pathlib.Path)
+    p_change_review.add_argument("--request", default="")
+    p_change_review.add_argument("--staged", action="store_true")
+    p_change_review.add_argument("--working", action="store_true")
+    p_change_review.add_argument(
+        "--file",
+        dest="named_files",
+        action="append",
+        default=[],
+    )
+    p_change_review.add_argument("named_files_extra", nargs="*")
     p_qa = sub.add_parser("qa")
     p_qa.add_argument("--cwd", default=".")
     p_qa.add_argument("--stdin-file", type=pathlib.Path)
@@ -4406,6 +4643,13 @@ def main(argv: list[str] | None = None) -> int:
             p = build_parser()
             p.error("triage requires --request")
         return cmd_triage(node, args)
+    if args.subcmd == "change-review":
+        args.named_files = [
+            *getattr(args, "named_files", []),
+            *getattr(args, "named_files_extra", []),
+        ]
+        args.named_files_extra = []
+        return cmd_change_review(node, args)
     if args.subcmd == "qa":
         args.files = [
             *getattr(args, "named_files", []),

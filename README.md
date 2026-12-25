@@ -40,6 +40,54 @@ and application-cursor mode match a normal interactive Zsh session.
 Sourcing the plugin always enables Crapsh's interactive features. To opt out,
 use a different shell configuration that does not source `crapsh.zsh`.
 
+## Quick reference
+
+| Command | Purpose |
+| --- | --- |
+| `change-review [--staged\|--working] [--request TEXT] [file...]` | Review bounded staged/working diffs or named text files without editing |
+| `ask "question"` | Answer a shell/repository question; may offer read-only command choices |
+| `qa [file...]` | Run local quality checks and findings across named files or piped text |
+| `plan ["title"]` | Open the natural-language shell-plan editor |
+| `gen "prompt"` | Generate source or a clarification question without executing it |
+| `maybe "question"` | Ask the purpose-built System One model a yes/no decision |
+| `risk "operation"` | Classify an operation as read-only, mutating, destructive, or unclear |
+| `triage "request"` | Classify request intent |
+| `memory search "query"` | Search private persistent local memory |
+| `memory list` | List recent memory |
+| `memory show ID` | Inspect one memory event |
+| `memory forget ID --reason TEXT` | Tombstone one memory event |
+| `memory clear --workspace "$PWD" --reason TEXT` | Tombstone one workspace's memory |
+| `memory status` | Show memory database status |
+| `memory audit --dry-run` | Audit memory without mutation |
+| `autopilot "goal"` | Run one explicit Bubblewrap-backed agent loop |
+| `autopilot allow "exact command"` | Persistently allow one exact autopilot command |
+| `autopilot deny "exact command"` | Remove one exact allow entry |
+| `autopilot allow --show` | List exact allowed commands |
+| `autopilot allow --clear` | Clear exact allowed commands |
+| `sf command` | Run a command through the output/context firewall |
+| `model` | Select a verified local model profile |
+| `ikllama-start [profile]` | Start a verified local profile |
+| `ikllama-stop` | Stop the active local profile |
+| `ikllama-status` | Show local profile status |
+
+Default keybindings:
+
+| Key | Purpose |
+| --- | --- |
+| `Ctrl+G` | Open the next-action menu |
+| `Shift+Tab` | Complete the current ZLE buffer |
+| `Ctrl+X,A` | Start autopilot using the current buffer as the goal |
+| `Ctrl+C` | Cancel active inference or autopilot countdown |
+
+Pipe aliases add an interactive AI command to piped text:
+
+```sh
+git diff | change-review
+git diff --cached | change-review --staged "review security"
+cat src/file.py | qa
+rg "TODO" src/ | plan "triage these matches"
+```
+
 ## Local configuration
 
 The launcher reads `/home/jeff/crapsh/start_crapsh.ini`:
@@ -56,6 +104,7 @@ summarize_url =
 fix_model =
 ask_model =
 gen_model =
+review_model =
 system1_url = http://127.0.0.1:8083
 system1_model =
 warm_on_start = true
@@ -91,6 +140,7 @@ one feature:
 - `fix_model`: failed-command diagnosis
 - `ask_model`: shell-context questions
 - `gen_model`: one-shot code generation
+- `review_model`: dedicated change review
 - `system1_model`: purpose-built System One yes/no decisions
 
 Environment variables override the INI:
@@ -107,6 +157,7 @@ export CRAPSH_SUMMARIZE_URL=http://127.0.0.1:8082
 export CRAPSH_FIX_MODEL=qwen-fix
 export CRAPSH_ASK_MODEL=qwen-ask
 export CRAPSH_GEN_MODEL=qwen-gen
+export CRAPSH_REVIEW_MODEL=qwen-review
 export CRAPSH_SYSTEM1_URL=http://127.0.0.1:8083
 export CRAPSH_SYSTEM1_MODEL=julia1
 export CRAPSH_MENU_MAX_TOKENS=512
@@ -462,6 +513,27 @@ The space after `|` is optional:
 ```sh
 rg "TODO" src/ |triage "what kind of task is this?"
 ```
+
+### `change-review`
+
+Review the latest bounded code changes without editing them:
+
+```sh
+change-review
+change-review --staged
+change-review --working
+change-review --staged "review security and error handling"
+git diff --cached | change-review
+change-review --file src/api.py --request "review this file"
+```
+
+With no diff scope, `change-review` prefers staged changes when present and
+falls back to the working diff. `--staged` and `--working` make the scope
+explicit. `--file` can name text files for a bounded file-oriented review,
+while piped text is used directly as the review context.
+
+The result is a summary plus severity/file/line findings and safe corrective
+guidance. It does not edit files and does not present or execute shell actions.
 
 ### `qa`
 

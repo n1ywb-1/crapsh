@@ -34,6 +34,7 @@ BUILT_IN = {
     "fix_model": "",
     "ask_model": "",
     "gen_model": "",
+    "review_model": "",
     "system1_url": "http://127.0.0.1:8083",
     "system1_model": "",
     "plugin": str(PLUGIN),
@@ -102,6 +103,7 @@ class LauncherSettings:
     fix_model: str
     ask_model: str
     gen_model: str
+    review_model: str
     system1_url: str
     system1_model: str
     plugin: Path
@@ -200,6 +202,7 @@ def _effective(
         "fix_model",
         "ask_model",
         "gen_model",
+        "review_model",
         "system1_model",
     }
     if key in optional_empty:
@@ -305,6 +308,12 @@ def load_settings(
         "CRAPSH_GEN_MODEL",
         getattr(parsed, "gen_model", None),
         _effective(parser, "gen_model"),
+    ).strip()
+    review_model = _environment_override(
+        environment,
+        "CRAPSH_REVIEW_MODEL",
+        getattr(parsed, "review_model", None),
+        _effective(parser, "review_model"),
     ).strip()
     system1_url = _environment_override(
         environment,
@@ -740,6 +749,7 @@ def load_settings(
         fix_model=fix_model,
         ask_model=ask_model,
         gen_model=gen_model,
+        review_model=review_model,
         system1_url=system1_url,
         system1_model=system1_model,
         plugin=plugin,
@@ -829,6 +839,7 @@ def build_environment(
             fix_model=_effective(parser, "fix_model"),
             ask_model=_effective(parser, "ask_model"),
             gen_model=_effective(parser, "gen_model"),
+            review_model=_effective(parser, "review_model"),
             system1_url=_effective(parser, "system1_url"),
             system1_model=_effective(parser, "system1_model"),
             plugin=Path(_effective(parser, "plugin")).expanduser().resolve(),
@@ -935,6 +946,7 @@ def build_environment(
             "CRAPSH_FIX_MODEL": settings.fix_model,
             "CRAPSH_ASK_MODEL": settings.ask_model,
             "CRAPSH_GEN_MODEL": settings.gen_model,
+            "CRAPSH_REVIEW_MODEL": settings.review_model,
             "CRAPSH_SYSTEM1_URL": settings.system1_url,
             "CRAPSH_SYSTEM1_MODEL": settings.system1_model,
             "CRAPSH_TUI_KEY": settings.tui_key,
@@ -1052,6 +1064,7 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--fix-model")
     parser.add_argument("--ask-model")
     parser.add_argument("--gen-model")
+    parser.add_argument("--review-model")
     parser.add_argument("--system1-url")
     parser.add_argument("--system1-model")
     parser.add_argument("--py", type=Path)
