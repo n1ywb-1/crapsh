@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+"""Typed safety policy and Bubblewrap execution for Crapsh autopilot."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+import pathlib
+import re
+import shlex
+import subprocess
+from typing import Literal, Mapping
+
+
+RISK_CHOICES = (
+    "read_only",
+    "mutating",
+    "destructive",
+    "unclear",
+)
+DEFAULT_RISK_THRESHOLD = 0.75
+DEFAULT_MAX_FAILURES = 3
+DEFAULT_MAX_STEPS = 50
+MAX_COMMAND_CHARS = 4000
+
+_DENIED_PATTERNS = (
+    re.compile(
+        r"(^|[\s;&|()])(?:sudo|doas|pkexec|su|visudo|passwd)\b"
+    ),
+    re.compile(
+        r"(^|[\s;&|()])(?:systemctl|service|journalctl|reboot|"
+        r"poweroff|shutdown|halt)\b"
+    ),
+    re.compile(
+        r"(^|[\s;&|()])(?:mount|umount|fdisk|parted|mkfs|dd|"
+        r"losetup|lvm|mdadm)\b"
+    ),
+    re.compile(r"(^|[\s;&|()])rm\s+(?:-[^\s]*[rf][^\s]*\s+)+"),
+    re.compile(r"\bgit\s+(?:clean\s+-\S*[dfx]\S*|reset\s+--hard)\b"),
+    re.compile(r"\bgit\s+checkout\s+(?:--\s*)"),
+    re.compile(r"\bgit\s+(?:push|fetch|pull|remote)\b"),
+    re.compile(
+        r"(^|[\s;&|()])(?:ssh|scp|sftp|rsync|curl|wget|nc|netcat|"
+        r"telnet|ncat|ftp|socat)\b"
+    ),
+    re.compile(
+        r"(^|[\s;&|()])(?:apt|apt-get|apk|pacman|dnf|yum|rpm|brew|"
+        r"pip|pip3|npm|pnpm|yarn)\b"
+    ),
+    re.compile(r"(^|[\s;&|()])(?:bwrap|unshare|chroot|nsenter)\b"),
+)
+_SIMPLE_READ_ONLY_COMMANDS = {
+    "cat",
+    "cut",
+    "df",
+    "du",
+    "file",
+    "head",
+    "ls",
+    "pwd",
+    "readlink",
+    "rg",
+    "grep",
+    "sort",
+    "stat",
+    "tail",
+    "uniq",
+    "wc",
+}
+_GIT_READ_ONLY_SUBCOMMANDS = {
+    "branch",
+    "diff",
+    "log",
+    "ls-files",
+    "rev-parse",
+    "shortlog",
+    "show",
+    "status",
+}
+_SHELL_CONTROL = re.compile(r"[;&|`$<>()]")
+
+
+def _simple_line_is_deterministically_low_risk(line: str) -> bool:
+    """Recognize one conservative read-only or verification command line."""
+    text = line.strip()
+    if not text or text.startswith("#"):
+        return True
+    if _SHELL_CONTROL.search(text):
+        return False
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        return False
+    if not words:
+        return False
+    executable = pathlib.PurePath(words[0]).name
+    arguments = words[1:]
+    if executable == "git":
+        return (
+            len(arguments) >= 1
+            and arguments[0] in _GIT_READ_ONLY_SUBCOMMANDS
+            and not any(
+                option in arguments
+                for option in ("--delete", "-d", "-D")
+            )
+        )
+    if executable == "find":
+        return not any(
+            option in arguments
+            for option in (
+                "-delete",
+                "-exec",
+                "-execdir",
+                "-fprint",
+                "-fprintf",
+                "-fls",
+            )
+        )
+    if executable == "printf" or executable == "echo":
+        return True
+    if executable == "shellcheck":
+        return True
+    if executable in {"python", "python2", "python3"}:
+        return (
+            len(arguments) >= 2
+            and arguments[0] == "-m"
+            and arguments[1] in {"compileall", "mypy", "pytest", "unittest"}
+        )
+    if executable in {"pytest", "mypy", "ruff"}:
+        return True
+    return executable in _SIMPLE_READ_ONLY_COMMANDS
+
+
+def deterministic_low_risk(command: str) -> bool:
+    """Return whether every line is conservatively low risk and local."""
+    lines = command.splitlines()
+    return bool(lines) and all(
+        _simple_line_is_deterministically_low_risk(line)
+        for line in lines
+    )
+
+
+class SandboxError(RuntimeError):
+    """Report an unavailable or failed Bubblewrap sandbox boundary."""
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """One validated model proposal for the next autopilot state."""
+
+    status: Literal["continue", "done", "blocked"]
+    reason: str
+    command: str
+    label: str
+
+
+@dataclass(frozen=True)
+class RiskDecision:
+    """One validated System One risk choice and probability distribution."""
+
+    choice: str
+    probabilities: Mapping[str, float]
+
+    def __post_init__(self) -> None:
+        """Validate the fixed probability vocabulary and bounds."""
+        if self.choice not in RISK_CHOICES:
+            raise ValueError("risk choice is invalid")
+        if set(self.probabilities) != set(RISK_CHOICES):
+            raise ValueError("risk probability labels are invalid")
+        for label in RISK_CHOICES:
+            value = self.probabilities[label]
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                raise ValueError(f"risk probability is invalid: {label}")
+            if not 0.0 <= float(value) <= 1.0:
+                raise ValueError(f"risk probability is invalid: {label}")
+        probability_sum = sum(
+            float(self.probabilities[label]) for label in RISK_CHOICES
+        )
+        if not 0.98 <= probability_sum <= 1.02:
+            raise ValueError("risk probabilities do not sum to 1")
+
+
+@dataclass(frozen=True)
+class PolicyDecision:
+    """One deterministic and model-assisted execution decision."""
+
+    allowed: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class AutopilotPolicy:
+    """Fail-closed policy for commands proposed during autopilot."""
+
+    risk_threshold: float = DEFAULT_RISK_THRESHOLD
+
+    def __post_init__(self) -> None:
+        """Validate the minimum acceptable model confidence."""
+        if not 0.5 < self.risk_threshold <= 1.0:
+            raise ValueError("risk threshold must be greater than 0.5")
+
+    def evaluate(
+        self,
+        command: str,
+        risk: RiskDecision,
+    ) -> PolicyDecision:
+        """Return whether one command passes deterministic and risk gates."""
+        normalized = command.strip()
+        if not normalized:
+            return PolicyDecision(False, "command is empty")
+        if len(normalized) > MAX_COMMAND_CHARS:
+            return PolicyDecision(False, "command is too long")
+        for pattern in _DENIED_PATTERNS:
+            if pattern.search(normalized):
+                return PolicyDecision(
+                    False,
+                    "command matches the deterministic deny policy",
+                )
+        confidence = float(risk.probabilities[risk.choice])
+        if (
+            risk.choice in {"read_only", "mutating"}
+            and confidence >= self.risk_threshold
+        ):
+            return PolicyDecision(True, "low risk")
+        destructive_probability = float(
+            risk.probabilities["destructive"]
+        )
+        if (
+            deterministic_low_risk(normalized)
+            and risk.choice != "destructive"
+            and destructive_probability < (1.0 - self.risk_threshold)
+        ):
+            return PolicyDecision(
+                True,
+                "deterministically low risk with no destructive Kev verdict",
+            )
+        if risk.choice not in {"read_only", "mutating"}:
+            return PolicyDecision(
+                False,
+                f"risk classification is {risk.choice}",
+            )
+        return PolicyDecision(
+            False,
+            (
+                f"risk confidence {confidence:.2f} is below "
+                f"{self.risk_threshold:.2f}"
+            ),
+        )
+
+
+@dataclass
+class RunGuard:
+    """Track bounded autopilot progress and consecutive failures."""
+
+    max_failures: int = DEFAULT_MAX_FAILURES
+    max_steps: int = DEFAULT_MAX_STEPS
+    steps: int = 0
+    failures: int = 0
+    last_command: str = ""
+
+    def __post_init__(self) -> None:
+        """Validate positive limits before a run starts."""
+        if self.max_failures <= 0:
+            raise ValueError("max failures must be positive")
+        if self.max_steps <= 0:
+            raise ValueError("max steps must be positive")
+
+    def note_strike(self, command: str) -> bool:
+        """Record one failed or blocked action and report strike exhaustion."""
+        self.steps += 1
+        self.failures += 1
+        self.last_command = command
+        return self.failures >= self.max_failures
+
+    def note_success(self, command: str) -> None:
+        """Record one successful action and reset the failure streak."""
+        self.steps += 1
+        self.failures = 0
+        self.last_command = command
+
+    def is_repeated_failure(self, command: str) -> bool:
+        """Return whether a failed action repeats the last attempt."""
+        return bool(command) and command == self.last_command
+
+    def limit_reached(self) -> bool:
+        """Return whether the configured step bound has been exhausted."""
+        return self.steps >= self.max_steps
+
+
+def _text_field(payload: Mapping[str, object], key: str) -> str:
+    """Read one required nonempty text field from a JSON object."""
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} must be a nonempty string")
+    return value.strip()
+
+
+def parse_proposal(payload: object) -> Proposal:
+    """Validate one strict next-action JSON response."""
+    if not isinstance(payload, dict):
+        raise ValueError("autopilot response is not a JSON object")
+    allowed_keys = {"status", "reason", "action"}
+    unknown_keys = set(payload) - allowed_keys
+    if unknown_keys:
+        raise ValueError(
+            "autopilot response has unknown field(s): "
+            + ", ".join(sorted(unknown_keys))
+        )
+    status = payload.get("status")
+    if status not in {"continue", "done", "blocked"}:
+        raise ValueError("autopilot status is invalid")
+    reason = _text_field(payload, "reason")
+    action = payload.get("action")
+    if status != "continue":
+        if action is not None:
+            raise ValueError("terminal autopilot response contains an action")
+        return Proposal(
+            status=status,
+            reason=reason,
+            command="",
+            label="",
+        )
+    if not isinstance(action, dict):
+        raise ValueError("continuing autopilot response has no action")
+    if set(action) != {"label", "cmd"}:
+        raise ValueError("autopilot action must contain label and cmd")
+    label = _text_field(action, "label")
+    command = _text_field(action, "cmd")
+    if "\n" in command or "\r" in command:
+        raise ValueError("autopilot action must be one shell command")
+    if len(command) > MAX_COMMAND_CHARS:
+        raise ValueError("autopilot command is too long")
+    return Proposal(
+        status="continue",
+        reason=reason,
+        command=command,
+        label=label,
+    )
+
+
+def _readonly_system_binds() -> list[str]:
+    """Build read-only system mounts required by common local tools."""
+    arguments: list[str] = []
+    for text in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"):
+        path = pathlib.Path(text)
+        if path.exists():
+            arguments.extend(("--ro-bind", text, text))
+    return arguments
+
+
+def _private_directories(path: pathlib.Path) -> list[pathlib.Path]:
+    """List hidden-mount ancestors needed for one nested bind."""
+    hidden_roots = {
+        pathlib.Path("/home"),
+        pathlib.Path("/tmp"),
+        pathlib.Path("/root"),
+        pathlib.Path("/run"),
+    }
+    directories: list[pathlib.Path] = []
+    parent = path.parent
+    while parent != parent.parent:
+        if parent in hidden_roots:
+            break
+        directories.append(parent)
+        parent = parent.parent
+    return list(reversed(directories))
+
+
+def _safe_workspace(workspace: pathlib.Path) -> pathlib.Path:
+    """Resolve one workspace that cannot expose the entire home directory."""
+    resolved = workspace.expanduser().resolve()
+    home = pathlib.Path.home().resolve()
+    if resolved == home or home.is_relative_to(resolved):
+        raise SandboxError(
+            "workspace is too broad and would expose the home directory"
+        )
+    return resolved
+
+
+def _read_git_dir_pointer(marker: pathlib.Path) -> pathlib.Path:
+    """Read and resolve one `.git` file's administrative directory."""
+    raw = marker.read_text(encoding="utf-8", errors="strict").strip()
+    prefix = "gitdir:"
+    if not raw.startswith(prefix):
+        raise SandboxError(f"invalid Git directory pointer: {marker}")
+    text = raw[len(prefix) :].strip()
+    if not text:
+        raise SandboxError(f"empty Git directory pointer: {marker}")
+    git_dir = pathlib.Path(text)
+    if not git_dir.is_absolute():
+        git_dir = marker.parent / git_dir
+    resolved = git_dir.resolve()
+    if not resolved.is_dir():
+        raise SandboxError(f"Git directory not found: {resolved}")
+    return resolved
+
+
+def _read_git_common_dir(git_dir: pathlib.Path) -> pathlib.Path | None:
+    """Read one optional linked-worktree common Git directory."""
+    pointer = git_dir / "commondir"
+    if not pointer.is_file():
+        return None
+    text = pointer.read_text(
+        encoding="utf-8",
+        errors="strict",
+    ).strip()
+    if not text:
+        raise SandboxError(f"empty Git common-dir pointer: {pointer}")
+    common = pathlib.Path(text)
+    if not common.is_absolute():
+        common = git_dir / common
+    resolved = common.resolve()
+    if not resolved.is_dir():
+        raise SandboxError(f"Git common directory not found: {resolved}")
+    return resolved
+
+
+def _git_workspace_mounts(
+    cwd: pathlib.Path,
+) -> tuple[pathlib.Path, list[pathlib.Path]]:
+    """Find the nearest Git worktree and any external admin directories."""
+    marker: pathlib.Path | None = None
+    root = cwd
+    for candidate in (cwd, *cwd.parents):
+        possible = candidate / ".git"
+        if possible.exists():
+            marker = possible
+            root = candidate
+            break
+    if marker is None:
+        return cwd, []
+
+    git_dir = (
+        marker.resolve()
+        if marker.is_dir()
+        else _read_git_dir_pointer(marker)
+    )
+    external = {path for path in (git_dir, _read_git_common_dir(git_dir))
+                if path is not None and not path.is_relative_to(root)}
+    return root, sorted(external, key=lambda path: (len(path.parts), str(path)))
+
+
+def build_bwrap_command(
+    *,
+    workspace: pathlib.Path,
+    bwrap: pathlib.Path = pathlib.Path("/usr/bin/bwrap"),
+    shell: pathlib.Path = pathlib.Path("/usr/bin/zsh"),
+) -> list[str]:
+    """Build a network-isolated Bubblewrap command for a workspace script."""
+    requested_cwd = _safe_workspace(workspace)
+    resolved_workspace, git_mounts = _git_workspace_mounts(requested_cwd)
+    resolved_workspace = _safe_workspace(resolved_workspace)
+    resolved_bwrap = bwrap.expanduser().resolve()
+    resolved_shell = shell.expanduser().resolve()
+    private_directories: list[pathlib.Path] = []
+    seen_directories: set[pathlib.Path] = set()
+    for path in (resolved_workspace, *git_mounts):
+        for directory in _private_directories(path):
+            if directory not in seen_directories:
+                seen_directories.add(directory)
+                private_directories.append(directory)
+
+    command = [
+        str(resolved_bwrap),
+        "--unshare-all",
+        "--new-session",
+        "--die-with-parent",
+        *_readonly_system_binds(),
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/run",
+        "--tmpfs",
+        "/root",
+        "--tmpfs",
+        "/home",
+        "--dir",
+        "/home/autopilot",
+        *[
+            value
+            for directory in private_directories
+            for value in ("--dir", str(directory))
+        ],
+        "--bind",
+        str(resolved_workspace),
+        str(resolved_workspace),
+        *[
+            value
+            for git_mount in git_mounts
+            for value in ("--bind", str(git_mount), str(git_mount))
+        ],
+        "--chdir",
+        str(requested_cwd),
+        "--clearenv",
+        "--setenv",
+        "HOME",
+        "/home/autopilot",
+        "--setenv",
+        "USER",
+        "autopilot",
+        "--setenv",
+        "LOGNAME",
+        "autopilot",
+        "--setenv",
+        "PATH",
+        "/usr/local/bin:/usr/bin:/bin",
+        "--setenv",
+        "LANG",
+        os.environ.get("LANG", "C.UTF-8"),
+        "--setenv",
+        "CRAPSH_SANDBOX",
+        "1",
+        str(resolved_shell),
+        "-e",
+        "-s",
+    ]
+    return command
+
+
+def run_sandboxed(
+    script: str,
+    *,
+    workspace: pathlib.Path,
+    bwrap: pathlib.Path = pathlib.Path("/usr/bin/bwrap"),
+    shell: pathlib.Path = pathlib.Path("/usr/bin/zsh"),
+) -> int:
+    """Run script text through Bubblewrap and preserve its exit status."""
+    resolved_bwrap = bwrap.expanduser().resolve()
+    if not resolved_bwrap.is_file():
+        raise SandboxError(f"Bubblewrap executable not found: {resolved_bwrap}")
+    if not os.access(resolved_bwrap, os.X_OK):
+        raise SandboxError(f"Bubblewrap executable is not runnable: {resolved_bwrap}")
+    resolved_workspace = _safe_workspace(workspace)
+    if not resolved_workspace.is_dir():
+        raise SandboxError(f"workspace is not a directory: {resolved_workspace}")
+    resolved_shell = shell.expanduser().resolve()
+    if not resolved_shell.is_file() or not os.access(
+        resolved_shell,
+        os.X_OK,
+    ):
+        raise SandboxError(f"shell executable is not runnable: {resolved_shell}")
+    command = build_bwrap_command(
+        workspace=resolved_workspace,
+        bwrap=resolved_bwrap,
+        shell=resolved_shell,
+    )
+    try:
+        completed = subprocess.run(
+            command,
+            input=script,
+            text=True,
+            check=False,
+        )
+    except OSError as error:
+        raise SandboxError(f"Bubblewrap execution failed: {error}") from error
+    return completed.returncode

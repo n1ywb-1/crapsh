@@ -49,6 +49,16 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - 300-second local inference timeout
 - optional per-feature local model overrides
 - future-proxy routing hints
+- explicit foreground autopilot with typed-goal, buffer-goal, and planner-script
+  entry
+- strict one-action autopilot JSON and terminal done/blocked states
+- deterministic command policy plus Kev read-only/mutating risk gating
+- narrow deterministic fallback for Kev-uncertain read-only/local test
+  commands, bounded by a low destructive probability
+- five-second cancellable action countdown and three-strike failure limits
+- Bubblewrap execution through `sf`, with isolated network, hidden home state,
+  read-only system files, and one writable workspace
+- Neovim planner `F3` handoff to sandboxed autopilot
 
 ## Routing
 
@@ -90,13 +100,31 @@ Automatic modes are off by default:
 Automatic suggestions never execute commands. Idle mode cancels on shell
 activity and suppresses duplicate requests while one plan is running.
 
+Autopilot is separate from the automatic suggestion flags. It starts only
+from the explicit `autopilot` command, its buffer widget, or the planner `F3`
+action. It is foreground-only, cancellable, bounded by step/time/strike limits,
+and required to execute accepted actions through the Bubblewrap `sf` path.
+
+## Autopilot configuration
+
+- `CRAPSH_AUTOPILOT_DELAY`
+- `CRAPSH_AUTOPILOT_MAX_STEPS`
+- `CRAPSH_AUTOPILOT_TIMEOUT`
+- `CRAPSH_AUTOPILOT_MAX_FAILURES`
+- `CRAPSH_AUTOPILOT_RISK_THRESHOLD`
+- `CRAPSH_AUTOPILOT_KEY`
+
+The settings follow normal INI/environment/launcher-CLI precedence. There is
+no `AI_SH_MODE` or global autopilot enable switch.
+
 ## Verification
 
 Run:
 
 ```sh
 cd /home/jeff/crapsh
-python3 -m unittest -v test_crapsh.py
-python3 -m mypy --strict crapsh.py start_crapsh.py test_crapsh.py
+python3 -m unittest -v test_crapsh.py test_autopilot.py
+python3 -m mypy --strict autopilot.py crapsh.py planui.py start_crapsh.py
+python3 -m mypy --strict test_crapsh.py test_autopilot.py
 zsh -n crapsh.zsh
 ```

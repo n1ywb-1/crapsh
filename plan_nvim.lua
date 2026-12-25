@@ -112,7 +112,7 @@ local frame = 1
 local spinner = { "-", "\\", "|", "/" }
 local MAX_CONTEXT_BEFORE = 5
 local MAX_CONTEXT_AFTER = 5
-local planner_help = "Ctrl-S save | F2 run | Leader-pc cancel"
+local planner_help = "Ctrl-S save | F2 run | F3 autopilot | Leader-pc cancel"
 local mouse_capture_path = vim.env.CRAPSH_PLAN_MOUSE_CAPTURE_FILE
 
 local function is_comment(text)
@@ -617,6 +617,37 @@ local function run_translated()
   vim.cmd("qa")
 end
 
+local function autopilot_translated()
+  if pending_work() then
+    vim.notify("Wait for command translations to finish.", vim.log.levels.WARN)
+    return
+  end
+  if not all_translated() then
+    vim.notify("Fix failed or stale translations before autopilot.", vim.log.levels.WARN)
+    return
+  end
+  local script_lines = interleaved_script_lines()
+  local valid, reason = validate_shell_script(script_lines)
+  if not valid then
+    vim.notify(
+      "ShellCheck rejected the script:\n" .. reason,
+      vim.log.levels.ERROR
+    )
+    return
+  end
+  local choice = vim.fn.confirm(
+    "Run the translated script through sandboxed Crapsh autopilot?",
+    "&Autopilot\n&Cancel",
+    2
+  )
+  if choice ~= 1 then
+    return
+  end
+  vim.fn.writefile({ "autopilot" }, action_path)
+  vim.cmd("wall")
+  vim.cmd("qa")
+end
+
 vim.keymap.set({ "n", "i" }, "<C-s>", save_translated, {
   buffer = natural_buf,
   desc = "Save translated shell script",
@@ -624,6 +655,10 @@ vim.keymap.set({ "n", "i" }, "<C-s>", save_translated, {
 vim.keymap.set({ "n", "i" }, "<F2>", run_translated, {
   buffer = natural_buf,
   desc = "Approve and run translated shell script",
+})
+vim.keymap.set({ "n", "i" }, "<F3>", autopilot_translated, {
+  buffer = natural_buf,
+  desc = "Run translated script through sandboxed autopilot",
 })
 vim.keymap.set("n", "<leader>pc", "<cmd>qa!<cr>", {
   buffer = natural_buf,

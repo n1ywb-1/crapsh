@@ -20,6 +20,7 @@ upstream, see 'push.autoSetupRemote' in 'git help config'.
 
 - Zsh
 - Python 3
+- Bubblewrap (`bwrap`) for explicit autopilot execution
 - Lemur `llama-server` at `http://127.0.0.1:8080`
 - Optional: `fzf`
 
@@ -35,6 +36,8 @@ source /home/jeff/crapsh/crapsh.zsh
 The plugin is also sourced from `/home/jeff/.zshrc`.
 The launcher keeps global Zsh initialization enabled so terminfo key bindings
 and application-cursor mode match a normal interactive Zsh session.
+Sourcing the plugin always enables Crapsh's interactive features. To opt out,
+use a different shell configuration that does not source `crapsh.zsh`.
 
 ## Local configuration
 
@@ -56,6 +59,12 @@ system1_url = http://127.0.0.1:8083
 system1_model =
 warm_on_start = true
 warm_timeout = 30
+autopilot_delay = 5
+autopilot_max_steps = 50
+autopilot_timeout = 3600
+autopilot_max_failures = 3
+autopilot_risk_threshold = 0.75
+autopilot_key = ^Xa
 plan_after_command = false
 sf_after_command = false
 idle_plan = false
@@ -92,6 +101,12 @@ export CRAPSH_SYSTEM1_MODEL=julia1
 export CRAPSH_MENU_MAX_TOKENS=512
 export CRAPSH_WARM_ON_START=1
 export CRAPSH_WARM_TIMEOUT=30
+export CRAPSH_AUTOPILOT_DELAY=5
+export CRAPSH_AUTOPILOT_MAX_STEPS=50
+export CRAPSH_AUTOPILOT_TIMEOUT=3600
+export CRAPSH_AUTOPILOT_MAX_FAILURES=3
+export CRAPSH_AUTOPILOT_RISK_THRESHOLD=0.75
+export CRAPSH_AUTOPILOT_KEY='^Xa'
 ```
 
 `CRAPSH_MENU_MAX_TOKENS` bounds next-action and ask-menu generation. It must
@@ -103,6 +118,17 @@ typed command-intent paths use the larger headroom.
 `start_crapsh.py` launcher starts Zsh. It is not retriggered merely because
 the plugin is sourced by an additional Zsh process. Set it to `0` to disable.
 `CRAPSH_WARM_TIMEOUT` bounds the probe timeout in seconds.
+
+Autopilot is an explicit foreground operation, not a shell or AI mode.
+Crapsh's normal interactive AI features remain available whenever the plugin
+is sourced. Autopilot is never started by launcher configuration alone.
+
+`CRAPSH_AUTOPILOT_DELAY` is the visible cancellable countdown before each
+action. `CRAPSH_AUTOPILOT_MAX_STEPS` and `CRAPSH_AUTOPILOT_TIMEOUT` bound the
+run, while `CRAPSH_AUTOPILOT_MAX_FAILURES` sets the consecutive strike limit.
+`CRAPSH_AUTOPILOT_RISK_THRESHOLD` is the minimum System One probability
+required for a read-only or mutating action. `CRAPSH_AUTOPILOT_KEY` is the
+ZLE key that treats the current buffer as an autopilot goal.
 
 Set `CRAPSH_SUMMARIZE_MODEL` or another feature override only to an exact
 lifecycle alias that is already loaded and verified. Aion is a separate
@@ -130,7 +156,9 @@ python3 /home/jeff/crapsh/start_crapsh.py \
   --plan-after-command \
   --sf-after-command \
   --idle-plan \
-  --idle-timeout 120
+  --idle-timeout 120 \
+  --autopilot-delay 5 \
+  --autopilot-max-steps 50
 ```
 
 ## Features
@@ -415,6 +443,7 @@ are ignored. No command is executed while translating or editing.
 
 - `Ctrl+S`: save the translated script to a path
 - `F2`: review and approve execution
+- `F3`: review and start the script with sandboxed Crapsh autopilot
 - `:qa` or `<leader>pc`: cancel
 
 Saved and approved scripts contain natural-language progress lines as
@@ -455,8 +484,9 @@ non-TTY/pipeline contexts. The `sf` command keeps its own explicit output
 capture behavior.
 
 Saved scripts and approved temporary runs use Zsh. An `F2` run requires
-explicit confirmation. Run/save are blocked until every nonblank line has a
-current successful translation.
+explicit confirmation. `F3` requires the same translation and ShellCheck
+gates, then hands the script to the explicit autopilot loop. Run/save are
+blocked until every nonblank line has a current successful translation.
 
 ### Automatic failed-command suggestions
 
@@ -497,6 +527,67 @@ raw tail. Its probability is mapped to `pass`, `fail`, or `unclear`:
 `>=75%` pass, `<=25%` fail, and values between 25% and 75% unclear. A classifier
 failure also produces `unclear` instead of silently converting contradictory
 evidence to pass.
+
+### `autopilot`
+
+Start an explicit foreground agent loop with a goal:
+
+```sh
+autopilot "make the focused parser tests pass"
+```
+
+Alternatively, type a natural-language goal into the ZLE buffer and press
+`Ctrl+X,A`. The buffer version starts the same explicit operation without
+executing the text as a normal shell command.
+
+Run a saved or planner-generated script through the same path:
+
+```sh
+autopilot --script /path/to/translated-plan.zsh \
+  "complete and verify this repair"
+```
+
+In the `plan` Neovim editor, `F3` provides the equivalent handoff for the
+current translated script.
+
+For every step, Crapsh:
+
+1. asks Qwen for exactly one action, or a terminal `done`/`blocked` result;
+2. runs deterministic deny checks and asks Kev to classify the action;
+3. accepts only confident `read_only` or `mutating` actions;
+4. prints the action and reason, then waits five seconds by default;
+5. executes the action through `sf` inside Bubblewrap;
+6. feeds the exit status and bounded output into the next prediction.
+
+Press `Ctrl+C` during planning, the countdown, or an active action to cancel.
+The loop also stops when the model reports the goal complete, a step/time
+limit is reached, or three consecutive commands are blocked or fail. A
+successful command resets the strike count. Repeating a command that just
+failed consumes another strike without executing it again.
+
+Autopilot fails closed when Bubblewrap is unavailable. Its subprocess has no
+network namespace access and a scrubbed environment. The system tools and
+configuration it needs are read-only, unrelated home and temporary content is
+hidden, and only the current workspace is writable. This contains ordinary
+project changes; for submodules and linked worktrees, Crapsh also mounts only
+the resolved Git administrative directories needed by Git itself. It is not a
+transactional filesystem. Deterministic policy still rejects privileged
+commands, remote transfers, package installation, service or disk
+administration, broad deletion, Git history rewriting, and other high-impact
+operations before execution. Autopilot refuses to use `/`, the entire home
+directory, or another broad ancestor of the home directory as the writable
+workspace.
+
+Kev remains the semantic risk check, but a narrow deterministic allowlist
+covers ordinary read-only inspection and bounded local test/type-check
+commands when Kev is uncertain. This fallback is used only when Kev does not
+choose `destructive`, its destructive probability stays below the complement
+of the configured threshold, and every command line matches the allowlist.
+Complex and unknown commands still fail closed.
+
+No normal planner menu, `Ctrl+G` selection, `ask` action, idle plan, or
+plan-after-command behavior executes a command. The `autopilot` command and
+the dedicated buffer widget are the only interfaces that enter this loop.
 
 ### Next-action planner
 
@@ -571,6 +662,7 @@ Default key bindings:
 
 - Shift-Tab: complete the current buffer
 - Ctrl+G: open the next-action planner
+- Ctrl+X, A: start autopilot with the current buffer as the goal
 - Ctrl+X, then G: planner fallback
 - Ctrl+X, then C: completion fallback
 

@@ -44,6 +44,7 @@ QA_PIPED_CONTEXT_MAX_CHARS = 24000
 QA_MAX_FILES = 20
 MENU_CANDIDATE_LIMIT = 4
 MENU_DEFAULT_MAX_TOKENS = 512
+AUTOPILOT_SCRIPT_MAX_BYTES = 200000
 
 
 @dataclasses.dataclass(frozen=True)
@@ -650,10 +651,6 @@ def is_destructive(cmd: str) -> bool:
     return False
 
 
-def agent_mode() -> bool:
-    return os.environ.get("AI_SH_MODE", "interactive") == "agent"
-
-
 def chunk_lines(lines: list[str], chunk_size: int = 80) -> list[str]:
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
@@ -899,68 +896,24 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
                 "placeholders": placeholders,
             },
         )
-    except Exception as exc:
-        if agent_mode():
-            print(
-                json.dumps(
-                    {
-                        "cmd": args.buffer,
-                        "reason": str(exc),
-                        "node": "none",
-                    }
-                )
-            )
-        else:
-            print(args.buffer)
+    except Exception:
+        print(args.buffer)
         return 1
 
     completed = raw.splitlines()[0].strip() if raw else args.buffer
     unresolved = completion_placeholders(completed) if placeholders else []
     if unresolved:
         reason = "Unresolved placeholder(s): " + ", ".join(unresolved)
-        if agent_mode():
-            print(
-                json.dumps(
-                    {
-                        "cmd": args.buffer,
-                        "reason": reason,
-                        "node": node_name,
-                    }
-                )
-            )
-        else:
-            print(f"[crapsh] {reason}", file=sys.stderr)
+        print(f"[crapsh] {reason}", file=sys.stderr)
         return 1
     if placeholders and not completion_preserves_template(
         args.buffer,
         completed,
     ):
         reason = "Completion changed non-placeholder text"
-        if agent_mode():
-            print(
-                json.dumps(
-                    {
-                        "cmd": args.buffer,
-                        "reason": reason,
-                        "node": node_name,
-                    }
-                )
-            )
-        else:
-            print(f"[crapsh] {reason}", file=sys.stderr)
+        print(f"[crapsh] {reason}", file=sys.stderr)
         return 1
-    if agent_mode():
-        print(
-            json.dumps(
-                {
-                    "cmd": completed,
-                    "reason": "",
-                    "node": node_name,
-                }
-            )
-        )
-    else:
-        print(completed)
+    print(completed)
     return 0
 
 
@@ -3190,8 +3143,6 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
 
 
 def cmd_tui(node: Node, args: argparse.Namespace) -> int:
-    if agent_mode():
-        return cmd_plan(node, args)
     if (
         not getattr(args, "force_tui", False)
         and not sys.stdin.isatty()
@@ -3262,6 +3213,221 @@ def cmd_tui(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_autopilot_run(args: argparse.Namespace) -> int:
+    """Run one approved script through the Bubblewrap autopilot boundary."""
+    import autopilot
+
+    script_file = pathlib.Path(args.script_file).expanduser().resolve()
+    workspace = pathlib.Path(args.cwd).expanduser().resolve()
+    try:
+        if script_file.stat().st_size > AUTOPILOT_SCRIPT_MAX_BYTES:
+            raise ValueError("autopilot script is too large")
+        script = script_file.read_text(encoding="utf-8", errors="strict")
+    except (OSError, UnicodeError, ValueError) as error:
+        print(f"[crapsh] Invalid autopilot script: {error}", file=sys.stderr)
+        return 1
+    try:
+        return autopilot.run_sandboxed(
+            script,
+            workspace=workspace,
+            bwrap=pathlib.Path(args.bwrap),
+            shell=pathlib.Path(args.shell),
+        )
+    except autopilot.SandboxError as error:
+        print(f"[crapsh] {error}", file=sys.stderr)
+        return 1
+
+
+def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
+    """Predict, validate, and risk-check one autopilot action."""
+    import autopilot
+
+    script_file = getattr(args, "script_file", None)
+    script_path = (
+        pathlib.Path(script_file).expanduser().resolve()
+        if script_file is not None
+        else None
+    )
+    script_text = ""
+    display_command = ""
+    system = (
+        "You are the next-action planner for a cautious local shell autopilot. "
+        "Return ONLY one JSON object with one of these exact shapes: "
+        '{"status":"continue","reason":"why this is next",'
+        '"action":{"label":"short label","cmd":"one shell command"}}, '
+        '{"status":"done","reason":"why the goal is complete"}, or '
+        '{"status":"blocked","reason":"why progress is unsafe or impossible"}. '
+        "Produce exactly one command and never multiple actions. The command "
+        "must be one line, cwd-relative when possible, bounded, local, and "
+        "suitable for a network-isolated writable workspace. Never propose "
+        "privileged, remote, package-installing, disk, service-management, "
+        "broad deletion, history-rewriting, or destructive commands. Use "
+        "command output and exit status as evidence. Report done only when the "
+        "goal has direct verification evidence."
+    )
+    prompt = (
+        f"goal: {args.goal}\n"
+        f"cwd: {args.cwd}\n"
+        f"step: {args.step}\n"
+        f"last_cmd: {args.last_cmd or '(none)'}\n"
+        f"exit_code: {args.exit_code}\n"
+        f"git_status: {args.git_status or '(none)'}\n"
+        f"history:\n{args.history or '(none)'}\n"
+        f"last_output_tail:\n{args.output_tail or '(none)'}"
+    )
+    node_name = "planner-script"
+    if args.step == 0 and script_path is not None:
+        try:
+            if script_path.stat().st_size > AUTOPILOT_SCRIPT_MAX_BYTES:
+                raise ValueError("autopilot script is too large")
+            script_text = script_path.read_text(
+                encoding="utf-8",
+                errors="strict",
+            )
+        except (OSError, UnicodeError, ValueError) as error:
+            print(
+                json.dumps(
+                    {
+                        "node": node_name,
+                        "status": "blocked",
+                        "reason": f"Autopilot script is unavailable: {error}",
+                    }
+                )
+            )
+            return 1
+        proposal = autopilot.Proposal(
+            status="continue",
+            reason="Run the approved planner script in the sandbox",
+            command=script_text,
+            label="Run planner script",
+        )
+        display_command = (
+            f"autopilot-run --script-file {shlex.quote(str(script_path))}"
+        )
+    else:
+        try:
+            raw, node_name = generate_local(
+                node,
+                prompt,
+                system,
+                json_mode=True,
+                task="next_actions",
+                routing_context={
+                    "goal": args.goal,
+                    "cwd": args.cwd,
+                    "step": args.step,
+                    "last_exit_code": args.exit_code,
+                    "history": args.history,
+                    "output_tail": args.output_tail,
+                    "git_status": args.git_status,
+                },
+            )
+            proposal = autopilot.parse_proposal(parse_json_object(raw))
+        except Exception as error:
+            print(
+                json.dumps(
+                    {
+                        "node": "none",
+                        "status": "blocked",
+                        "reason": f"Autopilot planning failed: {error}",
+                    }
+                )
+            )
+            return 1
+        display_command = proposal.command
+
+    if proposal.status != "continue":
+        print(
+            json.dumps(
+                {
+                    "node": node_name,
+                    "status": proposal.status,
+                    "reason": proposal.reason,
+                }
+            )
+        )
+        return 0
+
+    risk_payload = build_risk_payload(
+        operation=proposal.command,
+        cwd=args.cwd,
+        piped_context="",
+        last_cmd=args.last_cmd,
+        exit_code=args.exit_code,
+        git_status=args.git_status,
+        history=args.history,
+        output_tail=args.output_tail,
+        model=node.system1_model,
+    )
+    try:
+        choice, probabilities = call_risk(node, risk_payload)
+        risk = autopilot.RiskDecision(
+            choice=choice,
+            probabilities=probabilities,
+        )
+        threshold_raw = os.environ.get(
+            "CRAPSH_AUTOPILOT_RISK_THRESHOLD",
+            str(autopilot.DEFAULT_RISK_THRESHOLD),
+        )
+        policy = autopilot.AutopilotPolicy(
+            risk_threshold=float(threshold_raw),
+        )
+        decision = policy.evaluate(proposal.command, risk)
+    except (RuntimeError, ValueError) as error:
+        print(
+            json.dumps(
+                {
+                    "node": node_name,
+                    "status": "blocked",
+                    "reason": f"Autopilot risk check failed: {error}",
+                    "action": {
+                        "label": proposal.label,
+                        "cmd": display_command,
+                    },
+                }
+            )
+        )
+        return 0
+
+    if not decision.allowed:
+        print(
+            json.dumps(
+                {
+                    "node": node_name,
+                    "status": "blocked",
+                    "reason": decision.reason,
+                    "action": {
+                        "label": proposal.label,
+                        "cmd": display_command,
+                    },
+                    "risk": {
+                        "choice": choice,
+                        "probabilities": probabilities,
+                    },
+                }
+            )
+        )
+        return 0
+
+    result: dict[str, typing.Any] = {
+        "node": node_name,
+        "status": "ready",
+        "reason": proposal.reason,
+        "action": {
+            "label": proposal.label,
+            "cmd": display_command,
+        },
+        "risk": {
+            "choice": choice,
+            "probabilities": probabilities,
+        },
+    }
+    if script_text and script_path is not None:
+        result["script_file"] = str(script_path)
+    print(json.dumps(result))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crapsh.py")
     sub = parser.add_subparsers(dest="subcmd", required=True)
@@ -3291,6 +3457,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_context.add_argument("--max-context", type=int, default=32768)
     p_warm = sub.add_parser("warm")
     p_warm.add_argument("--timeout", type=float, default=30)
+    p_autopilot_run = sub.add_parser("autopilot-run")
+    p_autopilot_run.add_argument(
+        "--script-file",
+        type=pathlib.Path,
+        required=True,
+    )
+    p_autopilot_run.add_argument("--cwd", default=".")
+    p_autopilot_run.add_argument(
+        "--bwrap",
+        type=pathlib.Path,
+        default=pathlib.Path("/usr/bin/bwrap"),
+    )
+    p_autopilot_run.add_argument(
+        "--shell",
+        type=pathlib.Path,
+        default=pathlib.Path("/usr/bin/zsh"),
+    )
+    p_autopilot_next = sub.add_parser("autopilot-next")
+    p_autopilot_next.add_argument("--cwd", required=True)
+    p_autopilot_next.add_argument("--goal", required=True)
+    p_autopilot_next.add_argument("--last-cmd", default="")
+    p_autopilot_next.add_argument("--exit-code", type=int, default=0)
+    p_autopilot_next.add_argument("--git-status", default="")
+    p_autopilot_next.add_argument("--history", default="")
+    p_autopilot_next.add_argument("--output-tail", default="")
+    p_autopilot_next.add_argument("--step", type=int, default=0)
+    p_autopilot_next.add_argument("--script-file", type=pathlib.Path)
     p_models = sub.add_parser("models")
     p_models.add_argument(
         "--config-dir",
@@ -3392,6 +3585,8 @@ def main(argv: list[str] | None = None) -> int:
     """Run one crapsh command with cancellation-safe SIGINT handling."""
     signal.signal(signal.SIGINT, signal.default_int_handler)
     args = build_parser().parse_args(argv)
+    if args.subcmd == "autopilot-run":
+        return cmd_autopilot_run(args)
     try:
         node = load_config()
     except ValueError as error:
@@ -3405,6 +3600,11 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_summarize(node, args)
     if args.subcmd == "warm":
         return cmd_warm(node, args)
+    if args.subcmd == "autopilot-next":
+        if not args.goal.strip():
+            p = build_parser()
+            p.error("autopilot-next requires --goal")
+        return cmd_autopilot_next(node, args)
     if args.subcmd == "ask":
         if not args.reset and not args.question.strip():
             p = build_parser()

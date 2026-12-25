@@ -23,7 +23,6 @@ PLUGIN = ROOT / "crapsh.zsh"
 BUILT_IN = {
     "py": str(ROOT / "crapsh.py"),
     "state_dir": "/tmp/crapsh",
-    "ai_sh_mode": "interactive",
     "url": "http://127.0.0.1:8080",
     "model": "qwen4-swift-iq4-xs",
     "timeout": "300",
@@ -55,6 +54,12 @@ BUILT_IN = {
     "menu_max_tokens": "512",
     "warm_on_start": "true",
     "warm_timeout": "30",
+    "autopilot_delay": "5",
+    "autopilot_max_steps": "50",
+    "autopilot_timeout": "3600",
+    "autopilot_max_failures": "3",
+    "autopilot_risk_threshold": "0.75",
+    "autopilot_key": "^Xa",
 }
 
 ALLOWED_OPTIONS = frozenset(BUILT_IN)
@@ -70,7 +75,6 @@ class LauncherSettings:
 
     py: Path
     state_dir: Path
-    ai_sh_mode: str
     url: str
     model: str
     timeout: float
@@ -102,6 +106,12 @@ class LauncherSettings:
     menu_max_tokens: int
     warm_on_start: bool
     warm_timeout: int
+    autopilot_delay: int
+    autopilot_max_steps: int
+    autopilot_timeout: int
+    autopilot_max_failures: int
+    autopilot_risk_threshold: float
+    autopilot_key: str
 
 
 def _read_ini(paths: Sequence[Path]) -> configparser.ConfigParser:
@@ -210,12 +220,6 @@ def load_settings(
             _effective(parser, "state_dir"),
         )
     ).expanduser().resolve()
-    ai_sh_mode = _environment_override(
-        environment,
-        "AI_SH_MODE",
-        getattr(parsed, "ai_sh_mode", None),
-        _effective(parser, "ai_sh_mode"),
-    ).strip()
     url = _environment_override(
         environment,
         "CRAPSH_URL",
@@ -396,6 +400,42 @@ def load_settings(
         getattr(parsed, "warm_timeout", None),
         _effective(parser, "warm_timeout"),
     ).strip()
+    autopilot_delay_raw = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_DELAY",
+        getattr(parsed, "autopilot_delay", None),
+        _effective(parser, "autopilot_delay"),
+    ).strip()
+    autopilot_max_steps_raw = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_MAX_STEPS",
+        getattr(parsed, "autopilot_max_steps", None),
+        _effective(parser, "autopilot_max_steps"),
+    ).strip()
+    autopilot_timeout_raw = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_TIMEOUT",
+        getattr(parsed, "autopilot_timeout", None),
+        _effective(parser, "autopilot_timeout"),
+    ).strip()
+    autopilot_max_failures_raw = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_MAX_FAILURES",
+        getattr(parsed, "autopilot_max_failures", None),
+        _effective(parser, "autopilot_max_failures"),
+    ).strip()
+    autopilot_risk_threshold_raw = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_RISK_THRESHOLD",
+        getattr(parsed, "autopilot_risk_threshold", None),
+        _effective(parser, "autopilot_risk_threshold"),
+    ).strip()
+    autopilot_key = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_KEY",
+        getattr(parsed, "autopilot_key", None),
+        _effective(parser, "autopilot_key"),
+    ).strip()
 
     timeout_raw = _environment_override(
         environment,
@@ -410,10 +450,6 @@ def load_settings(
 
     if timeout <= 0:
         raise LauncherError("timeouts must be positive")
-    if ai_sh_mode not in {"interactive", "agent"}:
-        raise LauncherError(
-            f"AI_SH_MODE must be interactive or agent: {ai_sh_mode}"
-        )
     if api_mode not in {"ollama", "openai", "auto"}:
         raise LauncherError(f"invalid CRAPSH_API_MODE: {api_mode}")
     if not url or not model:
@@ -502,6 +538,32 @@ def load_settings(
         ) from error
     if warm_timeout <= 0:
         raise LauncherError("warm timeout must be positive")
+    try:
+        autopilot_delay = int(autopilot_delay_raw)
+        autopilot_max_steps = int(autopilot_max_steps_raw)
+        autopilot_timeout = int(autopilot_timeout_raw)
+        autopilot_max_failures = int(autopilot_max_failures_raw)
+        autopilot_risk_threshold = float(
+            autopilot_risk_threshold_raw
+        )
+    except ValueError as error:
+        raise LauncherError(
+            "invalid autopilot safety configuration"
+        ) from error
+    if autopilot_delay < 0:
+        raise LauncherError("autopilot delay must not be negative")
+    if autopilot_max_steps <= 0:
+        raise LauncherError("autopilot max steps must be positive")
+    if autopilot_timeout <= 0:
+        raise LauncherError("autopilot timeout must be positive")
+    if autopilot_max_failures <= 0:
+        raise LauncherError("autopilot max failures must be positive")
+    if not 0.5 < autopilot_risk_threshold <= 1.0:
+        raise LauncherError(
+            "autopilot risk threshold must be greater than 0.5 and at most 1"
+        )
+    if not autopilot_key:
+        raise LauncherError("autopilot key must not be empty")
     plan_after_command = plan_after_command_raw in {"1", "true", "yes", "on"}
     sf_after_command = sf_after_command_raw in {"1", "true", "yes", "on"}
     idle_plan = idle_plan_raw in {"1", "true", "yes", "on"}
@@ -509,7 +571,6 @@ def load_settings(
     return LauncherSettings(
         py=py,
         state_dir=state_dir,
-        ai_sh_mode=ai_sh_mode,
         url=url,
         model=model,
         timeout=timeout,
@@ -546,6 +607,12 @@ def load_settings(
             "on",
         },
         warm_timeout=warm_timeout,
+        autopilot_delay=autopilot_delay,
+        autopilot_max_steps=autopilot_max_steps,
+        autopilot_timeout=autopilot_timeout,
+        autopilot_max_failures=autopilot_max_failures,
+        autopilot_risk_threshold=autopilot_risk_threshold,
+        autopilot_key=autopilot_key,
     )
 
 
@@ -568,7 +635,6 @@ def build_environment(
             state_dir=Path(
                 _effective(parser, "state_dir")
             ).expanduser().resolve(),
-            ai_sh_mode=_effective(parser, "ai_sh_mode"),
             url=_effective(parser, "url"),
             model=_effective(parser, "model"),
             timeout=float(_effective(parser, "timeout")),
@@ -617,6 +683,20 @@ def build_environment(
                 "warm_on_start",
             ).strip().lower() in {"1", "true", "yes", "on"},
             warm_timeout=int(_effective(parser, "warm_timeout")),
+            autopilot_delay=int(_effective(parser, "autopilot_delay")),
+            autopilot_max_steps=int(
+                _effective(parser, "autopilot_max_steps")
+            ),
+            autopilot_timeout=int(
+                _effective(parser, "autopilot_timeout")
+            ),
+            autopilot_max_failures=int(
+                _effective(parser, "autopilot_max_failures")
+            ),
+            autopilot_risk_threshold=float(
+                _effective(parser, "autopilot_risk_threshold")
+            ),
+            autopilot_key=_effective(parser, "autopilot_key"),
         )
     else:
         environment = dict(base_environment or {})
@@ -625,7 +705,6 @@ def build_environment(
         {
             "CRAPSH_PY": str(settings.py),
             "CRAPSH_STATE_DIR": str(settings.state_dir),
-            "AI_SH_MODE": settings.ai_sh_mode,
             "CRAPSH_API_MODE": settings.api_mode,
             "CRAPSH_URL": settings.url,
             "CRAPSH_MODEL": settings.model,
@@ -663,6 +742,20 @@ def build_environment(
                 "1" if settings.warm_on_start else "0"
             ),
             "CRAPSH_WARM_TIMEOUT": str(settings.warm_timeout),
+            "CRAPSH_AUTOPILOT_DELAY": str(settings.autopilot_delay),
+            "CRAPSH_AUTOPILOT_MAX_STEPS": str(
+                settings.autopilot_max_steps
+            ),
+            "CRAPSH_AUTOPILOT_TIMEOUT": str(
+                settings.autopilot_timeout
+            ),
+            "CRAPSH_AUTOPILOT_MAX_FAILURES": str(
+                settings.autopilot_max_failures
+            ),
+            "CRAPSH_AUTOPILOT_RISK_THRESHOLD": str(
+                settings.autopilot_risk_threshold
+            ),
+            "CRAPSH_AUTOPILOT_KEY": settings.autopilot_key,
         }
     )
     return environment
@@ -705,7 +798,6 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--plugin", type=Path)
     parser.add_argument("--user-zshrc", type=Path)
     parser.add_argument("--state-dir", type=Path)
-    parser.add_argument("--ai-sh-mode")
     parser.add_argument("--url")
     parser.add_argument("--model")
     parser.add_argument("--api-mode")
@@ -780,6 +872,12 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     )
     parser.set_defaults(warm_on_start=None)
     parser.add_argument("--warm-timeout", type=int)
+    parser.add_argument("--autopilot-delay", type=int)
+    parser.add_argument("--autopilot-max-steps", type=int)
+    parser.add_argument("--autopilot-timeout", type=int)
+    parser.add_argument("--autopilot-max-failures", type=int)
+    parser.add_argument("--autopilot-risk-threshold", type=float)
+    parser.add_argument("--autopilot-key")
     return parser.parse_args(arguments)
 
 
@@ -798,7 +896,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             for key in sorted(
                 key
                 for key in environment
-                if key == "AI_SH_MODE" or key.startswith("CRAPSH_")
+                if key.startswith("CRAPSH_")
             ):
                 print(f"{key}={shlex.quote(environment[key])}")
             print("ZDOTDIR_STARTUP:")

@@ -99,6 +99,32 @@ def _run_translated_script(
     return result.returncode
 
 
+def _run_autopilot_script(
+    command: pathlib.Path,
+    *,
+    cwd: pathlib.Path,
+    shell: pathlib.Path,
+) -> int:
+    """Launch the translated script through Crapsh's explicit autopilot."""
+    plugin = pathlib.Path(__file__).with_name("crapsh.zsh")
+    if not plugin.is_file():
+        raise RuntimeError(f"crapsh plugin not found: {plugin}")
+    result = subprocess.run(
+        [
+            str(shell),
+            "-f",
+            "-c",
+            'source "$1"; autopilot --script "$2"',
+            "crapsh-autopilot",
+            str(plugin),
+            str(command),
+        ],
+        cwd=cwd,
+        check=False,
+    )
+    return result.returncode
+
+
 def _set_terminal_keypad(enabled: bool) -> None:
     """Enter or leave xterm application-cursor mode."""
     try:
@@ -180,14 +206,20 @@ def run_editor(
         )
         if result.returncode != 0:
             return result.returncode
-        if files.action.is_file() and files.action.read_text(
-            encoding="utf-8"
-        ).strip() == "run":
-            return _run_translated_script(
-                files.command,
-                cwd=cwd,
-                shell=shell,
-            )
+        if files.action.is_file():
+            action = files.action.read_text(encoding="utf-8").strip()
+            if action == "run":
+                return _run_translated_script(
+                    files.command,
+                    cwd=cwd,
+                    shell=shell,
+                )
+            if action == "autopilot":
+                return _run_autopilot_script(
+                    files.command,
+                    cwd=cwd,
+                    shell=shell,
+                )
         return 0
     finally:
         _set_terminal_keypad(False)

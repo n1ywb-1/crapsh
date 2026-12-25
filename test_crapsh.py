@@ -20,7 +20,7 @@ import threading
 import time
 import typing
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 import crapsh
@@ -2743,6 +2743,27 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_WARM_ON_START"], "1")
         self.assertEqual(env["CRAPSH_WARM_TIMEOUT"], "30")
 
+    def test_interactive_mode_has_no_runtime_switch(self) -> None:
+        env = start_crapsh.build_environment({})
+        self.assertNotIn("AI_SH_MODE", env)
+        self.assertNotIn("CRAPSH_AUTOPILOT_MODE", env)
+        for flag in ("--ai-sh-mode", "--autopilot-mode"):
+            with self.subTest(flag=flag), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    start_crapsh.parse_arguments([flag])
+
+        files = [
+            pathlib.Path(__file__).with_name("crapsh.py"),
+            pathlib.Path(__file__).with_name("crapsh.zsh"),
+            pathlib.Path(__file__).with_name("start_crapsh.py"),
+            pathlib.Path(__file__).with_name("start_crapsh.ini"),
+        ]
+        source = "\n".join(path.read_text(encoding="utf-8") for path in files)
+        self.assertNotIn("AI_SH_MODE", source)
+        self.assertNotIn("agent_mode", source)
+        self.assertNotIn("autopilot_mode", source)
+        self.assertNotIn("CRAPSH_AUTOPILOT_MODE", source)
+
     def test_warm_command_uses_tiny_model_probe(self) -> None:
         node = crapsh.Node(
             "lemur",
@@ -2768,7 +2789,6 @@ class TestCrapshUnit(unittest.TestCase):
                 config=[],
                 py=None,
                 state_dir=None,
-                ai_sh_mode=None,
                 url=None,
                 model=None,
                 api_mode=None,
@@ -2812,7 +2832,6 @@ class TestCrapshUnit(unittest.TestCase):
                 config=[],
                 py=None,
                 state_dir=None,
-                ai_sh_mode=None,
                 url=None,
                 model=None,
                 api_mode=None,

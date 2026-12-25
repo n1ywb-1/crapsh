@@ -19,6 +19,12 @@ typeset -g CRAPSH_CONTEXT_TIMEOUT="${CRAPSH_CONTEXT_TIMEOUT:-0.3}"
 typeset -g CRAPSH_CONTEXT_MAX="${CRAPSH_CONTEXT_MAX:-32768}"
 typeset -g CRAPSH_WARM_ON_START="${CRAPSH_WARM_ON_START:-1}"
 typeset -g CRAPSH_WARM_TIMEOUT="${CRAPSH_WARM_TIMEOUT:-30}"
+typeset -g CRAPSH_AUTOPILOT_DELAY="${CRAPSH_AUTOPILOT_DELAY:-5}"
+typeset -g CRAPSH_AUTOPILOT_MAX_STEPS="${CRAPSH_AUTOPILOT_MAX_STEPS:-50}"
+typeset -g CRAPSH_AUTOPILOT_TIMEOUT="${CRAPSH_AUTOPILOT_TIMEOUT:-3600}"
+typeset -g CRAPSH_AUTOPILOT_MAX_FAILURES="${CRAPSH_AUTOPILOT_MAX_FAILURES:-3}"
+typeset -g CRAPSH_AUTOPILOT_RISK_THRESHOLD="${CRAPSH_AUTOPILOT_RISK_THRESHOLD:-0.75}"
+typeset -g CRAPSH_AUTOPILOT_KEY="${CRAPSH_AUTOPILOT_KEY:-^Xa}"
 typeset -g _CRAPSH_WARM_STARTED=0
 typeset -g _CRAPSH_IDLE_PLANNED=0
 typeset -g _CRAPSH_LAST_CMD=""
@@ -37,7 +43,7 @@ mkdir -p "$CRAPSH_STATE_DIR"
 # Commands we never capture: interactive, privileged, remote, or interpreter-heavy.
 typeset -ga CRAPSH_DENYLIST=(
   vim nano nvim vi emacs pico less more most man
-  plan ask gen maybe risk triage model qa
+  plan ask gen maybe risk triage model qa autopilot
   top htop btop iotop glances watch
   screen tmux crontab
   sudo su doas pkexec visudo passwd chage
@@ -59,8 +65,6 @@ typeset -ga CRAPSH_DENYLIST=(
 )
 
 _crapsh_should_capture() {
-  [[ "${AI_SH_MODE:-interactive}" == "agent" ]] && return 1
-
   local command_text="${1:-}"
   local -a words
   words=(${=command_text})
@@ -327,7 +331,6 @@ _crapsh_precmd() {
   fi
 
   [[ -z "$_CRAPSH_LAST_CMD" ]] && return 0
-  [[ "${AI_SH_MODE:-interactive}" == "agent" ]] && return 0
 
   if (( exit_code != 0 )); then
     local fix_json
@@ -357,6 +360,9 @@ sf() {
   local log_file="${CRAPSH_STATE_DIR}/last.log"
   "$@" > >(tee "$log_file") 2>&1
   local rc=$?
+  if (( rc == 130 || rc == 143 )); then
+    return $rc
+  fi
   if (( rc != 0 )) || (( $(wc -l < "$log_file") > 100 )); then
     local git_st=""
     git_st="$(git status -s 2>/dev/null | head -n 10)"
@@ -374,6 +380,284 @@ sf() {
       --output-tail "$output_tail"
   fi
   return $rc
+}
+
+_crapsh_autopilot_field() {
+  local payload="$1"
+  local field="$2"
+  printf "%s" "$payload" | python3 -c '
+import json
+import sys
+
+field = sys.argv[1]
+try:
+    value = json.load(sys.stdin)
+except (json.JSONDecodeError, UnicodeDecodeError):
+    raise SystemExit(2)
+for part in field.split("."):
+    if not isinstance(value, dict) or part not in value:
+        raise SystemExit(2)
+    value = value[part]
+if isinstance(value, str):
+    print(value)
+elif value is None:
+    pass
+else:
+    raise SystemExit(2)
+' "$field" 2>/dev/null
+}
+
+_crapsh_autopilot_countdown() {
+  local delay="$1"
+  local remaining="$delay"
+  while (( remaining > 0 )); do
+    printf '\r[crapsh autopilot] executing in %ds (Ctrl+C cancels)' \
+      "$remaining" >&2
+    sleep 1
+    (( _CRAPSH_AUTOPILOT_CANCELLED == 0 )) || return 130
+    (( remaining-- ))
+  done
+  printf '\r\033[2K' >&2
+  return 0
+}
+
+autopilot() {
+  emulate -L zsh
+  setopt localoptions localtraps
+
+  local script_file=""
+  while (( $# > 0 )); do
+    case "$1" in
+      --script)
+        (( $# >= 2 )) || {
+          print -u2 "usage: autopilot [--script PATH] goal..."
+          return 2
+        }
+        script_file="$2"
+        shift 2
+        ;;
+      --script=*)
+        script_file="${1#--script=}"
+        shift
+        ;;
+      --help|-h)
+        print "usage: autopilot [--script PATH] goal..."
+        return 0
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        print -u2 "autopilot: unknown option: $1"
+        return 2
+        ;;
+      *) break ;;
+    esac
+  done
+
+  local goal="$*"
+  if [[ -n "$script_file" ]]; then
+    [[ -f "$script_file" ]] || {
+      print -u2 "[crapsh autopilot] Script not found: $script_file"
+      return 1
+    }
+    script_file="${script_file:A}"
+    [[ -n "$goal" ]] ||
+      goal="Execute and verify the approved planner script: $script_file"
+  fi
+  [[ -n "${goal//[[:space:]]/}" ]] || {
+    print -u2 \
+      "usage: autopilot [--script PATH] goal... or use Ctrl+X,A on buffer"
+    return 2
+  }
+
+  case "$CRAPSH_AUTOPILOT_DELAY" in
+    <0->) ;;
+    *)
+      print -u2 "[crapsh autopilot] delay must be a nonnegative integer"
+      return 2
+      ;;
+  esac
+  case "$CRAPSH_AUTOPILOT_MAX_STEPS" in
+    <1->) ;;
+    *)
+      print -u2 "[crapsh autopilot] max steps must be positive"
+      return 2
+      ;;
+  esac
+  case "$CRAPSH_AUTOPILOT_MAX_FAILURES" in
+    <1->) ;;
+    *)
+      print -u2 "[crapsh autopilot] max failures must be positive"
+      return 2
+      ;;
+  esac
+  case "$CRAPSH_AUTOPILOT_TIMEOUT" in
+    <1->) ;;
+    *)
+      print -u2 "[crapsh autopilot] timeout must be positive"
+      return 2
+      ;;
+  esac
+
+  local step=0
+  local strikes=0
+  local started=$EPOCHSECONDS
+  local last_cmd=""
+  local last_exit=0
+  local output_tail=""
+  local next_output="${CRAPSH_STATE_DIR}/autopilot.$$.$$.out"
+  local step_script="${CRAPSH_STATE_DIR}/autopilot.$$.$$.zsh"
+  typeset -g _CRAPSH_AUTOPILOT_CANCELLED=0
+  trap 'typeset -g _CRAPSH_AUTOPILOT_CANCELLED=1' INT TERM
+
+  {
+    while (( step < CRAPSH_AUTOPILOT_MAX_STEPS )); do
+      if (( EPOCHSECONDS - started >= CRAPSH_AUTOPILOT_TIMEOUT )); then
+        print -u2 "[crapsh autopilot] Stopped: time limit reached"
+        return 1
+      fi
+
+      local git_st=""
+      git_st="$(git status -s 2>/dev/null | head -n 10)"
+      local history_text=""
+      history_text="$(fc -ln -10 2>/dev/null)"
+      local -a script_args=()
+      if (( step == 0 )) && [[ -n "$script_file" ]]; then
+        script_args=(--script-file "$script_file")
+      fi
+
+      _CRAPSH_SPINNER_QUIET_ERROR=1
+      _crapsh_run_spinner "$next_output" "crapsh: autopilot planning" \
+        python3 "$CRAPSH_PY" autopilot-next \
+        --cwd "$PWD" \
+        --goal "$goal" \
+        --step "$step" \
+        --last-cmd "$last_cmd" \
+        --exit-code "$last_exit" \
+        --git-status "$git_st" \
+        --history "$history_text" \
+        --output-tail "$output_tail" \
+        "${script_args[@]}"
+      local planner_rc=$?
+      unset _CRAPSH_SPINNER_QUIET_ERROR
+      if (( planner_rc == 130 || planner_rc == 143 )) \
+        || (( _CRAPSH_AUTOPILOT_CANCELLED )); then
+        print -u2 "[crapsh autopilot] Cancelled"
+        return 130
+      fi
+
+      local next_json=""
+      [[ -s "$next_output" ]] && next_json="$(cat -- "$next_output")"
+      local action_status=""
+      local reason=""
+      local parse_rc=0
+      action_status="$(
+        _crapsh_autopilot_field "$next_json" status
+      )" || parse_rc=$?
+      reason="$(_crapsh_autopilot_field "$next_json" reason)" || parse_rc=$?
+      if (( parse_rc != 0 )) \
+        || [[ -z "$action_status" || -z "$reason" ]]; then
+        print -u2 "[crapsh autopilot] Invalid planner response"
+        (( strikes++, step++ ))
+      elif [[ "$action_status" == "done" ]]; then
+        print -P "%F{green}[crapsh autopilot]%f $reason"
+        return 0
+      elif [[ "$action_status" == "blocked" ]]; then
+        print -u2 "[crapsh autopilot] Blocked: $reason"
+        (( strikes++, step++ ))
+      elif [[ "$action_status" == "ready" ]]; then
+        local label=""
+        local command=""
+        local ready_script=""
+        label="$(_crapsh_autopilot_field "$next_json" action.label)" \
+          || parse_rc=$?
+        command="$(_crapsh_autopilot_field "$next_json" action.cmd)" \
+          || parse_rc=$?
+        ready_script="$(
+          _crapsh_autopilot_field "$next_json" script_file
+        )" 2>/dev/null || ready_script=""
+        if [[ -z "$label" || -z "$command" ]] \
+          && [[ -z "$ready_script" ]]; then
+          print -u2 "[crapsh autopilot] Invalid ready action"
+          (( strikes++, step++ ))
+        else
+          if (( last_exit != 0 )) && [[ "$command" == "$last_cmd" ]]; then
+            print -u2 \
+              "[crapsh autopilot] Repeated failed action; no execution"
+            (( strikes++, step++ ))
+            if (( strikes >= CRAPSH_AUTOPILOT_MAX_FAILURES )); then
+              print -u2 "[crapsh autopilot] Stopped: three strikes"
+              return 1
+            fi
+            continue
+          fi
+          print -P "%F{cyan}[crapsh autopilot ${step}]%f $label"
+          [[ -z "$ready_script" ]] \
+            || print -r -- "  script: $ready_script"
+          [[ -z "$command" ]] || print -r -- "  command: $command"
+          print -r -- "  reason: $reason"
+          _crapsh_autopilot_countdown "$CRAPSH_AUTOPILOT_DELAY"
+          local countdown_rc=$?
+          if (( countdown_rc != 0 )); then
+            print -u2 "[crapsh autopilot] Cancelled"
+            return $countdown_rc
+          fi
+
+          local execution_script="$ready_script"
+          if [[ -z "$execution_script" ]]; then
+            printf "%s\n" "$command" > "$step_script"
+            chmod 600 "$step_script"
+            execution_script="$step_script"
+          fi
+          last_cmd="$command"
+          sf python3 "$CRAPSH_PY" autopilot-run \
+            --script-file "$execution_script" \
+            --cwd "$PWD"
+          last_exit=$?
+          output_tail=""
+          if [[ -s "${CRAPSH_STATE_DIR}/last.log" ]]; then
+            output_tail="$(tail -n 40 "${CRAPSH_STATE_DIR}/last.log")"
+          fi
+          (( step++ ))
+          if (( _CRAPSH_AUTOPILOT_CANCELLED )) \
+            || (( last_exit == 130 || last_exit == 143 )); then
+            print -u2 "[crapsh autopilot] Cancelled"
+            return 130
+          fi
+          if (( last_exit == 0 )); then
+            strikes=0
+          else
+            (( strikes++ ))
+            print -u2 \
+              "[crapsh autopilot] Command failed with $last_exit"
+          fi
+        fi
+      else
+        print -u2 \
+          "[crapsh autopilot] Unknown planner status: $action_status"
+        (( strikes++, step++ ))
+      fi
+
+      if (( strikes >= CRAPSH_AUTOPILOT_MAX_FAILURES )); then
+        print -u2 "[crapsh autopilot] Stopped: three strikes"
+        return 1
+      fi
+    done
+    print -u2 "[crapsh autopilot] Stopped: step limit reached"
+    return 1
+  } always {
+    rm -f -- "$next_output" "$step_script"
+  }
+}
+
+_crapsh_autopilot_widget() {
+  [[ -n "${BUFFER:-}" ]] || return 0
+  local goal="$BUFFER"
+  [[ -n "${WIDGET:-}" ]] && zle -I
+  autopilot "$goal"
+  zle reset-prompt
 }
 
 _crapsh_spinner_start() {
@@ -1017,9 +1301,6 @@ _crapsh_complete_widget() {
   fi
   rm -f -- "$complete_output"
   if [[ -n "$completed" ]]; then
-    if [[ "${AI_SH_MODE:-interactive}" == "agent" ]]; then
-      completed="$(printf "%s" "$completed" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("cmd",""))' 2>/dev/null)"
-    fi
     if [[ -n "$completed" ]]; then
       BUFFER="$completed"
       CURSOR=${#BUFFER}
@@ -1127,6 +1408,7 @@ bindkey -M emacs "^M" _crapsh_accept_line
 bindkey -M viins "^M" _crapsh_accept_line
 zle -N _crapsh_tui_widget
 zle -N _crapsh_complete_widget
+zle -N _crapsh_autopilot_widget
 zle -N _crapsh_interrupt_widget
 bindkey -M main "^C" _crapsh_interrupt_widget
 bindkey -M emacs "^C" _crapsh_interrupt_widget
@@ -1134,10 +1416,15 @@ bindkey -M viins "^C" _crapsh_interrupt_widget
 bindkey -M vicmd "^C" _crapsh_interrupt_widget
 bindkey "$CRAPSH_TUI_KEY" _crapsh_tui_widget
 bindkey "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
+bindkey "$CRAPSH_AUTOPILOT_KEY" _crapsh_autopilot_widget
 bindkey -M main "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
 bindkey -M emacs "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
 bindkey -M viins "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
 bindkey -M vicmd "$CRAPSH_COMPLETE_KEY" _crapsh_complete_widget
+bindkey -M main "$CRAPSH_AUTOPILOT_KEY" _crapsh_autopilot_widget
+bindkey -M emacs "$CRAPSH_AUTOPILOT_KEY" _crapsh_autopilot_widget
+bindkey -M viins "$CRAPSH_AUTOPILOT_KEY" _crapsh_autopilot_widget
+bindkey -M vicmd "$CRAPSH_AUTOPILOT_KEY" _crapsh_autopilot_widget
 
 # VS Code/xterm Ctrl+Arrow sequences.
 bindkey -M main "^[[1;5D" backward-word
