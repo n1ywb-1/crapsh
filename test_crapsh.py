@@ -30,6 +30,7 @@ from unittest import mock
 import crapsh
 import planui
 import start_crapsh
+import start_crapsh_heavy
 
 
 class MockOllamaHandler(http.server.BaseHTTPRequestHandler):
@@ -3182,6 +3183,27 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertTrue(settings.context_gauge)
         environment = start_crapsh.build_environment({}, settings)
         self.assertNotIn("CRAPSH_AUTOPILOT_MODE", environment)
+
+    def test_heavy_launcher_prepends_all_automatics_profile(self) -> None:
+        with mock.patch(
+            "start_crapsh_heavy.start_crapsh.main",
+            return_value=17,
+        ) as launch:
+            rc = start_crapsh_heavy.main(["--dry-run"])
+        self.assertEqual(rc, 17)
+        arguments = launch.call_args.args[0]
+        self.assertEqual(
+            arguments,
+            [
+                "--config",
+                str(
+                    pathlib.Path(start_crapsh_heavy.__file__)
+                    .with_name("profiles")
+                    / "all-automatics.ini"
+                ),
+                "--dry-run",
+            ],
+        )
 
     def test_interactive_mode_has_no_runtime_switch(self) -> None:
         env = start_crapsh.build_environment({})

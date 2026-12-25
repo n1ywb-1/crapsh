@@ -37,6 +37,7 @@ jobs:
         run: >-
           python3 -m mypy --strict
           crapsh.py memory.py autopilot.py planui.py start_crapsh.py
+          start_crapsh_heavy.py
           test_crapsh.py test_memory.py test_autopilot.py
           tests/native/crapsh_terminal.py
 
@@ -44,6 +45,7 @@ jobs:
         run: >-
           python3 -m compileall -q
           crapsh.py memory.py autopilot.py planui.py start_crapsh.py
+          start_crapsh_heavy.py
           test_crapsh.py test_memory.py test_autopilot.py
 
       - name: Check Zsh syntax

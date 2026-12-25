@@ -146,8 +146,12 @@ one feature:
 To enable every automatic Crapsh behavior while keeping autopilot manual:
 
 ```sh
-python3 start_crapsh.py --config profiles/all-automatics.ini
+./start_crapsh_heavy.py
 ```
+
+The dedicated launcher is equivalent to passing
+`profiles/all-automatics.ini` and accepts the same flags as
+`start_crapsh.py`; explicit later overrides still take precedence.
 
 This profile enables post-command planning, automatic output summaries, idle
 planning, model warmup, persistent memory, and the context gauge. Autopilot is
@@ -976,7 +980,7 @@ crapsh's shell interface.
 ```sh
 cd /path/to/crapsh
 python3 -m unittest -v test_crapsh.py
-python3 -m mypy --strict crapsh.py planui.py start_crapsh.py test_crapsh.py
+python3 -m mypy --strict crapsh.py planui.py start_crapsh.py start_crapsh_heavy.py test_crapsh.py
 python3 tests/native/crapsh_terminal.py
 sh tools/test-crapsh-prompt.sh
 ```
