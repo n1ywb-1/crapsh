@@ -21,6 +21,7 @@ import time
 import typing
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -2155,64 +2156,6 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("--request review security", arguments)
         self.assertIn("--stdin-file", arguments)
         self.assertIn("diff --git", piped)
-
-    def test_live_change_review_smoke(self) -> None:
-        """Run one harmless synthetic diff against the live Lemur endpoint."""
-        try:
-            with urllib.request.urlopen(
-                "http://127.0.0.1:8080/health",
-                timeout=5,
-            ) as response:
-                health = json.loads(
-                    response.read().decode("utf-8")
-                )
-        except (
-            urllib.error.URLError,
-            TimeoutError,
-            json.JSONDecodeError,
-            OSError,
-        ) as error:
-            self.skipTest(f"Lemur is unavailable: {error}")
-        if (
-            not isinstance(health, dict)
-            or health.get("status") != "ok"
-        ):
-            self.skipTest("Lemur health is unavailable")
-
-        try:
-            node = crapsh.load_config()
-        except ValueError as error:
-            self.skipTest(f"Lemur configuration unavailable: {error}")
-        args = argparse.Namespace(
-            cwd="/home/jeff/crapsh",
-            request="review this synthetic Python diff",
-            stdin_file=None,
-            named_files=[],
-            named_files_extra=[],
-            staged=True,
-            working=False,
-        )
-        synthetic_diff = (
-            "diff --git a/a.py b/a.py\n"
-            "--- a/a.py\n"
-            "+++ b/a.py\n"
-            "@@ -1,2 +1,3 @@\n"
-            "-x = 1\n"
-            "+x = 2\n"
-            "+print(x)\n"
-        )
-        with mock.patch(
-            "crapsh.build_change_review_diff",
-            return_value=(synthetic_diff, "piped"),
-        ):
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = crapsh.cmd_change_review(node, args)
-        self.assertEqual(rc, 0, buf.getvalue())
-        data = json.loads(buf.getvalue())
-        self.assertIsInstance(data.get("summary"), str)
-        self.assertIsInstance(data.get("findings"), list)
-        self.assertNotIn("actions", data)
 
     def test_local_change_review_returns_findings_without_actions(self) -> None:
         node = crapsh.Node(
@@ -4411,6 +4354,149 @@ class TestCrapshUnit(unittest.TestCase):
 
 
 class TestCrapshIntegration(unittest.TestCase):
+    def test_live_change_review_smoke(self) -> None:
+        """Exercise a staged synthetic diff through the live Lemur endpoint."""
+        live_url = os.environ.get(
+            "CRAPSH_URL",
+            "http://127.0.0.1:8080",
+        ).rstrip("/")
+        live_model = os.environ.get(
+            "CRAPSH_MODEL",
+            "qwen4-swift-iq4-xs",
+        ).strip()
+        live_review_model = os.environ.get(
+            "CRAPSH_REVIEW_MODEL",
+            "",
+        ).strip()
+        live_environment = {
+            "CRAPSH_URL": live_url,
+            "CRAPSH_MODEL": live_model,
+            "CRAPSH_TIMEOUT": os.environ.get(
+                "CRAPSH_TIMEOUT",
+                "300",
+            ),
+            "CRAPSH_API_MODE": "openai",
+            "CRAPSH_MEMORY": "0",
+        }
+        if live_review_model:
+            live_environment["CRAPSH_REVIEW_MODEL"] = live_review_model
+        parsed_url = urllib.parse.urlparse(live_url)
+        if parsed_url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            self.skipTest("Live review endpoint is not local")
+
+        with mock.patch.dict(
+            os.environ,
+            live_environment,
+            clear=True,
+        ):
+            try:
+                node = crapsh.load_config()
+            except (TypeError, ValueError) as error:
+                self.skipTest(f"Lemur configuration unavailable: {error}")
+
+            try:
+                with urllib.request.urlopen(
+                    f"{node.url}/health",
+                    timeout=5,
+                ) as response:
+                    health = json.loads(response.read().decode("utf-8"))
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                json.JSONDecodeError,
+                OSError,
+            ) as error:
+                self.skipTest(f"Lemur is unavailable: {error}")
+            if (
+                not isinstance(health, dict)
+                or health.get("status") != "ok"
+            ):
+                self.skipTest("Lemur health is unavailable")
+
+            git = shutil.which("git")
+            if git is None:
+                self.skipTest("Git is unavailable")
+
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = pathlib.Path(tmp)
+                setup_commands = [
+                    [git, "-C", str(repo), "init", "-q"],
+                    [
+                        git,
+                        "-C",
+                        str(repo),
+                        "config",
+                        "user.email",
+                        "crapsh-smoke@example.invalid",
+                    ],
+                    [
+                        git,
+                        "-C",
+                        str(repo),
+                        "config",
+                        "user.name",
+                        "Crapsh Smoke",
+                    ],
+                ]
+                for command in setup_commands:
+                    subprocess.run(
+                        command,
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                        timeout=30,
+                    )
+
+                source = repo / "a.py"
+                source.write_text("x = 1\n", encoding="utf-8")
+                subprocess.run(
+                    [git, "-C", str(repo), "add", "--", "a.py"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=30,
+                )
+                subprocess.run(
+                    [git, "-C", str(repo), "commit", "-q", "-m",
+                     "Add smoke fixture"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=30,
+                )
+                source.write_text("x = 2\nprint(x)\n", encoding="utf-8")
+                subprocess.run(
+                    [git, "-C", str(repo), "add", "--", "a.py"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=30,
+                )
+
+                args = argparse.Namespace(
+                    cwd=str(repo),
+                    request="review this synthetic staged Python diff",
+                    stdin_file=None,
+                    named_files=[],
+                    named_files_extra=[],
+                    staged=True,
+                    working=False,
+                    from_commit="",
+                    menu=False,
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.cmd_change_review(node, args)
+
+        self.assertEqual(rc, 0, buf.getvalue())
+        output = buf.getvalue()
+        lines = output.splitlines()
+        self.assertEqual(len(lines), 1, output)
+        data = json.loads(lines[0])
+        self.assertIsInstance(data.get("summary"), str)
+        self.assertIsInstance(data.get("findings"), list)
+        self.assertNotIn("actions", data)
+
     def test_zsh_plugin_syntax(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         proc = subprocess.run(
