@@ -54,6 +54,12 @@ BUILT_IN = {
     "menu_max_tokens": "512",
     "warm_on_start": "true",
     "warm_timeout": "30",
+    "memory": "true",
+    "memory_db": str(
+        Path.home() / ".local/state/crapsh/memory.sqlite3"
+    ),
+    "memory_max_results": "3",
+    "memory_max_chars": "2000",
     "autopilot_delay": "5",
     "autopilot_max_steps": "50",
     "autopilot_timeout": "3600",
@@ -112,6 +118,10 @@ class LauncherSettings:
     menu_max_tokens: int
     warm_on_start: bool
     warm_timeout: int
+    memory: bool
+    memory_db: Path
+    memory_max_results: int
+    memory_max_chars: int
     autopilot_delay: int
     autopilot_max_steps: int
     autopilot_timeout: int
@@ -410,6 +420,32 @@ def load_settings(
         getattr(parsed, "warm_timeout", None),
         _effective(parser, "warm_timeout"),
     ).strip()
+    memory_raw = _environment_override(
+        environment,
+        "CRAPSH_MEMORY",
+        getattr(parsed, "memory", None),
+        _effective(parser, "memory"),
+    ).strip().lower()
+    memory_db = Path(
+        _environment_override(
+            environment,
+            "CRAPSH_MEMORY_DB",
+            getattr(parsed, "memory_db", None),
+            _effective(parser, "memory_db"),
+        )
+    ).expanduser().resolve()
+    memory_max_results_raw = _environment_override(
+        environment,
+        "CRAPSH_MEMORY_MAX_RESULTS",
+        getattr(parsed, "memory_max_results", None),
+        _effective(parser, "memory_max_results"),
+    ).strip()
+    memory_max_chars_raw = _environment_override(
+        environment,
+        "CRAPSH_MEMORY_MAX_CHARS",
+        getattr(parsed, "memory_max_chars", None),
+        _effective(parser, "memory_max_chars"),
+    ).strip()
     autopilot_delay_raw = _environment_override(
         environment,
         "CRAPSH_AUTOPILOT_DELAY",
@@ -574,6 +610,26 @@ def load_settings(
         ) from error
     if warm_timeout <= 0:
         raise LauncherError("warm timeout must be positive")
+    if memory_raw not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        raise LauncherError(f"invalid CRAPSH_MEMORY: {memory_raw}")
+    try:
+        memory_max_results = int(memory_max_results_raw)
+        memory_max_chars = int(memory_max_chars_raw)
+    except ValueError as error:
+        raise LauncherError("invalid memory retrieval bounds") from error
+    if not 1 <= memory_max_results <= 10:
+        raise LauncherError("memory max results must be between 1 and 10")
+    if not 100 <= memory_max_chars <= 10000:
+        raise LauncherError("memory max chars must be between 100 and 10000")
     try:
         autopilot_delay = int(autopilot_delay_raw)
         autopilot_max_steps = int(autopilot_max_steps_raw)
@@ -675,6 +731,10 @@ def load_settings(
             "on",
         },
         warm_timeout=warm_timeout,
+        memory=memory_raw in {"1", "true", "yes", "on"},
+        memory_db=memory_db,
+        memory_max_results=memory_max_results,
+        memory_max_chars=memory_max_chars,
         autopilot_delay=autopilot_delay,
         autopilot_max_steps=autopilot_max_steps,
         autopilot_timeout=autopilot_timeout,
@@ -765,6 +825,21 @@ def build_environment(
                 "warm_on_start",
             ).strip().lower() in {"1", "true", "yes", "on"},
             warm_timeout=int(_effective(parser, "warm_timeout")),
+            memory=_effective(parser, "memory").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            },
+            memory_db=Path(
+                _effective(parser, "memory_db")
+            ).expanduser().resolve(),
+            memory_max_results=int(
+                _effective(parser, "memory_max_results")
+            ),
+            memory_max_chars=int(
+                _effective(parser, "memory_max_chars")
+            ),
             autopilot_delay=int(_effective(parser, "autopilot_delay")),
             autopilot_max_steps=int(
                 _effective(parser, "autopilot_max_steps")
@@ -838,6 +913,12 @@ def build_environment(
                 "1" if settings.warm_on_start else "0"
             ),
             "CRAPSH_WARM_TIMEOUT": str(settings.warm_timeout),
+            "CRAPSH_MEMORY": "1" if settings.memory else "0",
+            "CRAPSH_MEMORY_DB": str(settings.memory_db),
+            "CRAPSH_MEMORY_MAX_RESULTS": str(
+                settings.memory_max_results
+            ),
+            "CRAPSH_MEMORY_MAX_CHARS": str(settings.memory_max_chars),
             "CRAPSH_AUTOPILOT_DELAY": str(settings.autopilot_delay),
             "CRAPSH_AUTOPILOT_MAX_STEPS": str(
                 settings.autopilot_max_steps
@@ -980,6 +1061,21 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     )
     parser.set_defaults(warm_on_start=None)
     parser.add_argument("--warm-timeout", type=int)
+    memory_group = parser.add_mutually_exclusive_group()
+    memory_group.add_argument(
+        "--memory",
+        dest="memory",
+        action="store_true",
+    )
+    memory_group.add_argument(
+        "--no-memory",
+        dest="memory",
+        action="store_false",
+    )
+    parser.set_defaults(memory=None)
+    parser.add_argument("--memory-db", type=Path)
+    parser.add_argument("--memory-max-results", type=int)
+    parser.add_argument("--memory-max-chars", type=int)
     parser.add_argument("--autopilot-delay", type=int)
     parser.add_argument("--autopilot-max-steps", type=int)
     parser.add_argument("--autopilot-timeout", type=int)

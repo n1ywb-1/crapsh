@@ -49,6 +49,11 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - 300-second local inference timeout
 - optional per-feature local model overrides
 - future-proxy routing hints
+- private SQLite/FTS5 persistent local memory
+- automatic bounded capture for Crapsh, autopilot, planner, QA, and Crapvim
+- automatic provenance-labeled retrieval with workspace and user-wide scope
+- memory search/list/show/forget/status/audit commands
+- secret rejection, owner-only SQLite, WAL concurrency, and correction tombstones
 - explicit foreground autopilot with typed-goal, buffer-goal, and planner-script
   entry
 - strict one-action autopilot JSON and terminal done/blocked states
@@ -110,6 +115,22 @@ from the explicit `autopilot` command, its buffer widget, or the planner `F3`
 action. It is foreground-only, cancellable, bounded by step/time/strike limits,
 and required to execute accepted actions through the Bubblewrap `sf` path.
 
+Persistent memory is separate from prompt/session history. It stores structured
+summaries and provenance, never raw transcripts, hidden reasoning, piped
+content, or command output. FTS5 is the complete retrieval design for now;
+Nomic/vector embeddings are deferred outside this implementation loop.
+
+## Memory configuration
+
+- `CRAPSH_MEMORY`
+- `CRAPSH_MEMORY_DB`
+- `CRAPSH_MEMORY_MAX_RESULTS`
+- `CRAPSH_MEMORY_MAX_CHARS`
+
+The settings follow normal INI/environment/launcher precedence. Memory is
+enabled for the launcher and direct plugin sourcing by default, and supports
+explicit `--no-memory`/`CRAPSH_MEMORY=0` opt-out.
+
 ## Autopilot configuration
 
 - `CRAPSH_AUTOPILOT_DELAY`
@@ -132,8 +153,8 @@ Run:
 
 ```sh
 cd /home/jeff/crapsh
-python3 -m unittest -v test_crapsh.py test_autopilot.py
-python3 -m mypy --strict autopilot.py crapsh.py planui.py start_crapsh.py
-python3 -m mypy --strict test_crapsh.py test_autopilot.py
+python3 -m unittest -v test_memory.py test_crapsh.py test_autopilot.py
+python3 -m mypy --strict memory.py autopilot.py crapsh.py planui.py start_crapsh.py
+python3 -m mypy --strict test_memory.py test_crapsh.py test_autopilot.py
 zsh -n crapsh.zsh
 ```

@@ -975,6 +975,7 @@ class TestAutopilotSandbox(unittest.TestCase):
             fake_client = root / "fake_crapsh.py"
             backup_marker = root / "backup-called"
             report_marker = root / "report-called"
+            memory_marker = root / "memory-called"
             backup_path = root / "snapshot"
             fake_client.write_text(
                 textwrap.dedent(
@@ -1002,6 +1003,10 @@ class TestAutopilotSandbox(unittest.TestCase):
                             "modified": ["changed.txt"],
                             "removed": [],
                         }}))
+                    elif sys.argv[1] == "memory":
+                        pathlib.Path({str(memory_marker)!r}).write_text(
+                            " ".join(sys.argv)
+                        )
                     """
                 ),
                 encoding="utf-8",
@@ -1022,6 +1027,7 @@ class TestAutopilotSandbox(unittest.TestCase):
             )
             backup_called = backup_marker.exists()
             report_called = report_marker.exists()
+            memory_called = memory_marker.exists()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(
             backup_called,
@@ -1029,6 +1035,10 @@ class TestAutopilotSandbox(unittest.TestCase):
         )
         self.assertTrue(
             report_called,
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        self.assertTrue(
+            memory_called,
             f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
         )
         self.assertIn("Backup (full):", proc.stdout)

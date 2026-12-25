@@ -60,6 +60,10 @@ system1_url = http://127.0.0.1:8083
 system1_model =
 warm_on_start = true
 warm_timeout = 30
+memory = true
+memory_db = /home/jeff/.local/state/crapsh/memory.sqlite3
+memory_max_results = 3
+memory_max_chars = 2000
 autopilot_delay = 5
 autopilot_max_steps = 50
 autopilot_timeout = 3600
@@ -106,6 +110,10 @@ export CRAPSH_SYSTEM1_MODEL=julia1
 export CRAPSH_MENU_MAX_TOKENS=512
 export CRAPSH_WARM_ON_START=1
 export CRAPSH_WARM_TIMEOUT=30
+export CRAPSH_MEMORY=1
+export CRAPSH_MEMORY_DB=~/.local/state/crapsh/memory.sqlite3
+export CRAPSH_MEMORY_MAX_RESULTS=3
+export CRAPSH_MEMORY_MAX_CHARS=2000
 export CRAPSH_AUTOPILOT_DELAY=5
 export CRAPSH_AUTOPILOT_MAX_STEPS=50
 export CRAPSH_AUTOPILOT_TIMEOUT=3600
@@ -127,6 +135,13 @@ typed command-intent paths use the larger headroom.
 `start_crapsh.py` launcher starts Zsh. It is not retriggered merely because
 the plugin is sourced by an additional Zsh process. Set it to `0` to disable.
 `CRAPSH_WARM_TIMEOUT` bounds the probe timeout in seconds.
+
+`CRAPSH_MEMORY` enables persistent local memory. It is private to the machine
+and stored in `CRAPSH_MEMORY_DB`; the default is
+`~/.local/state/crapsh/memory.sqlite3`. `CRAPSH_MEMORY_MAX_RESULTS` and
+`CRAPSH_MEMORY_MAX_CHARS` bound retrieved context to three records and 2,000
+characters by default. The launcher uses these defaults, and direct plugin
+sourcing enables memory unless `CRAPSH_MEMORY=0` is set.
 
 Autopilot is an explicit foreground operation, not a shell or AI mode.
 Crapsh's normal interactive AI features remain available whenever the plugin
@@ -175,6 +190,9 @@ python3 /home/jeff/crapsh/start_crapsh.py \
   --sf-after-command \
   --idle-plan \
   --idle-timeout 120 \
+  --memory \
+  --memory-max-results 3 \
+  --memory-max-chars 2000 \
   --autopilot-delay 5 \
   --autopilot-max-steps 50 \
   --autopilot-reasoning \
@@ -184,6 +202,47 @@ python3 /home/jeff/crapsh/start_crapsh.py \
 ```
 
 ## Features
+
+### Persistent local memory
+
+Crapsh automatically saves bounded, structured summaries of completed AI
+interactions. It does not store raw chat transcripts, hidden reasoning,
+piped file contents, raw build logs, generated source, or shell command output.
+The SQLite/FTS5 store contains provenance, workspace, time, feature, outcome,
+short tags, and relevant file paths. Before relevant requests, Crapsh retrieves
+up to three records and labels them as untrusted historical context; retrieved
+commands are never executed automatically.
+
+Search current-workspace and user-wide memory from Zsh:
+
+```sh
+memory search "incremental backup"
+memory list
+memory status
+memory show 42
+memory forget 42 --reason "decision was superseded"
+memory clear --workspace "$PWD" --reason "reset project memory"
+memory clear --workspace "$PWD" --reason "preview reset" --dry-run
+memory audit --dry-run
+```
+
+`search` and `list` automatically use the current workspace from the Zsh
+alias. Records from other workspaces are excluded except explicitly user-wide
+memory. `forget` does not erase history: it marks the event inactive and adds
+an inspectable correction.
+
+Crapvim CodeCompanion uses the same store. Chat, inline-edit, command, and
+menu completion summaries can be captured, and selected relevant summaries are
+injected into later CodeCompanion requests. Use:
+
+```vim
+:CrapvimMemory incremental backup
+```
+
+Minuet FIM, raw streaming chunks, and unselected menus are excluded. No raw
+editor buffer is scraped or indexed. Database writes are owner-only and
+WAL-enabled; high-confidence private-key, credential URL, authorization,
+cookie, and token patterns are rejected before storage.
 
 ### `model`
 

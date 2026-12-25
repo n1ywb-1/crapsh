@@ -338,6 +338,105 @@ def ensure_state_dir() -> None:
         STATE_DIR.chmod(0o700)
 
 
+def memory_enabled() -> bool:
+    """Return whether persistent local memory is enabled for this session."""
+    return os.environ.get("CRAPSH_MEMORY", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def capture_memory(
+    *,
+    source: str,
+    feature: str,
+    kind: str,
+    workspace: str,
+    summary: str,
+    tags: tuple[str, ...],
+    files: tuple[str, ...],
+    outcome: str,
+    model: str,
+) -> int | None:
+    """Capture one bounded event without affecting the primary AI operation."""
+    if not memory_enabled():
+        return None
+    import memory
+
+    session_id = (
+        os.environ.get("CRAPSH_MEMORY_SESSION_ID", "").strip()
+        or f"process-{os.getpid()}"
+    )
+    try:
+        store = memory.MemoryStore(memory.default_database_path())
+        event = memory.MemoryEvent(
+            source=source,
+            feature=feature,
+            kind=kind,
+            workspace=workspace or os.getcwd(),
+            summary=summary,
+            tags=tags,
+            files=files,
+            outcome=outcome,
+            session_id=session_id,
+            model=model,
+        )
+        return store.capture(event)
+    except (memory.MemoryError, OSError, subprocess.SubprocessError, ValueError) as error:
+        print(f"[crapsh memory] Capture failed: {error}", file=sys.stderr)
+        return None
+
+
+def retrieve_memory(query: str, cwd: str | pathlib.Path) -> str:
+    """Retrieve bounded, provenance-labeled memory for one local request."""
+    if not memory_enabled():
+        return ""
+    import memory
+
+    database = memory.default_database_path()
+    if not database.exists():
+        return ""
+    try:
+        max_results = int(
+            os.environ.get(
+                "CRAPSH_MEMORY_MAX_RESULTS",
+                str(memory.DEFAULT_LIMIT),
+            )
+        )
+        max_chars = int(
+            os.environ.get(
+                "CRAPSH_MEMORY_MAX_CHARS",
+                str(memory.DEFAULT_RETRIEVAL_CHARS),
+            )
+        )
+        hits = memory.MemoryStore(database).search(
+            query,
+            workspace=str(cwd),
+            limit=max_results,
+        )
+        return memory.format_retrieval(hits, max_chars=max_chars)
+    except (
+        memory.MemoryError,
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+    ) as error:
+        print(f"[crapsh memory] Retrieval failed: {error}", file=sys.stderr)
+        return ""
+
+
+def append_retrieved_memory(
+    prompt: str,
+    query: str,
+    cwd: str | pathlib.Path,
+) -> str:
+    """Append retrieved history to a prompt without making it authoritative."""
+    context = retrieve_memory(query, cwd)
+    return f"{prompt}\n\n{context}" if context else prompt
+
+
 def model_for_feature(node: Node, task: str) -> str:
     """Return the feature model or the local endpoint default."""
     return node.feature_models.get(task, node.model)
@@ -847,6 +946,11 @@ def cmd_fix(node: Node, args: argparse.Namespace) -> int:
         f"Exit code: {args.exit_code}\n"
         f"Stderr:\n{stderr_text}"
     )
+    prompt = append_retrieved_memory(
+        prompt,
+        f"repair failed shell command {args.cmd}",
+        os.getcwd(),
+    )
     try:
         raw, node_name = generate_local(
             node,
@@ -882,6 +986,20 @@ def cmd_fix(node: Node, args: argparse.Namespace) -> int:
         "node": node_name,
         "destructive": is_destructive(suggestion),
     }
+    capture_memory(
+        source="crapsh",
+        feature="fix",
+        kind="outcome",
+        workspace=os.getcwd(),
+        summary=(
+            f"Failed shell command with exit {args.exit_code}; "
+            f"suggested a repair. Reason: {reason or 'none'}"
+        ),
+        tags=("shell", "repair"),
+        files=(),
+        outcome="success" if suggestion else "unknown",
+        model=node.model,
+    )
     print(json.dumps(result))
     return 0
 
@@ -1031,6 +1149,24 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
                 status = "unclear"
         digest = raw_text
         LAST_DIGEST.write_text(digest, encoding="utf-8")
+        capture_memory(
+            source="crapsh",
+            feature="summarize",
+            kind="outcome",
+            workspace=cwd or str(log_path.parent),
+            summary=(
+                f"Command output summarized as {status}; "
+                f"exit_code={exit_label}; lines={len(lines)}"
+            ),
+            tags=("shell", "summary"),
+            files=(),
+            outcome=(
+                "success" if status == "pass" else
+                "failure" if status == "fail" else
+                "unknown"
+            ),
+            model=node.model,
+        )
         print(f"status={status} exit_code={exit_label}")
         print(digest)
         return 0
@@ -1089,6 +1225,24 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
     )
     output = f"{header}\n{digest}"
     LAST_DIGEST.write_text(output, encoding="utf-8")
+    capture_memory(
+        source="crapsh",
+        feature="summarize",
+        kind="outcome",
+        workspace=cwd or str(log_path.parent),
+        summary=(
+            f"Command output summarized as {status}; "
+            f"exit_code={exit_label}; lines={len(lines)}"
+        ),
+        tags=("shell", "summary"),
+        files=(),
+        outcome=(
+            "success" if status == "pass" else
+            "failure" if status == "fail" else
+            "unknown"
+        ),
+        model=node.model,
+    )
     print(output)
     return 0
 
@@ -1896,6 +2050,11 @@ def translate_plan_line(
         f"script_context:\n{context}\n"
         f"natural_line: {natural_line}"
     )
+    prompt = append_retrieved_memory(
+        prompt,
+        natural_line,
+        cwd,
+    )
     raw, _ = generate_local(
         node,
         prompt,
@@ -1993,6 +2152,11 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
         f"last_output_tail:\n{output_tail}\n"
         f"last_digest:\n{digest}"
     )
+    prompt = append_retrieved_memory(
+        prompt,
+        str(args.question),
+        args.cwd,
+    )
     try:
         raw, node_name = generate_local(
             node,
@@ -2057,6 +2221,17 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
                 "actions": actions,
             }
         )
+    )
+    capture_memory(
+        source="crapsh",
+        feature="ask",
+        kind="decision",
+        workspace=args.cwd,
+        summary=f"Asked: {str(args.question).strip()}. Result: {answer}",
+        tags=("ask", "shell"),
+        files=(),
+        outcome="complete",
+        model=node.model,
     )
     return 0
 
@@ -2271,6 +2446,17 @@ def cmd_maybe(node: Node, args: argparse.Namespace) -> int:
         )
         return 1
     print(f"maybe: {answer}")
+    capture_memory(
+        source="crapsh",
+        feature="maybe",
+        kind="decision",
+        workspace=args.cwd,
+        summary=f"Classified: {str(args.question).strip()}. Result: {answer}.",
+        tags=("system1", "decision"),
+        files=(),
+        outcome="complete",
+        model=node.system1_model or node.model,
+    )
     return 0
 
 
@@ -2516,6 +2702,20 @@ def cmd_risk(node: Node, args: argparse.Namespace) -> int:
         )
         return 1
     print(answer)
+    capture_memory(
+        source="crapsh",
+        feature="risk",
+        kind="classification",
+        workspace=args.cwd,
+        summary=(
+            f"Classified operation risk for: {str(args.operation).strip()}. "
+            f"Result: {choice}."
+        ),
+        tags=("system1", "risk"),
+        files=(),
+        outcome="complete",
+        model=node.system1_model or node.model,
+    )
     return 0
 
 
@@ -2769,6 +2969,20 @@ def cmd_triage(node: Node, args: argparse.Namespace) -> int:
         )
         return 1
     print(answer)
+    capture_memory(
+        source="crapsh",
+        feature="triage",
+        kind="classification",
+        workspace=args.cwd,
+        summary=(
+            f"Triaged request: {str(args.request).strip()}. "
+            f"Result: {choice}."
+        ),
+        tags=("system1", "triage"),
+        files=(),
+        outcome="complete",
+        model=node.system1_model or node.model,
+    )
     return 0
 
 
@@ -2821,6 +3035,11 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
         f"last_output_tail:\n{getattr(args, 'output_tail', '') or '(none)'}\n"
         f"last_digest:\n{digest or '(none)'}"
     )
+    prompt = append_retrieved_memory(
+        prompt,
+        str(args.prompt),
+        args.cwd,
+    )
     try:
         raw, _ = generate_local(
             node,
@@ -2867,6 +3086,20 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
         )
         return 1
     print(generated)
+    capture_memory(
+        source="crapsh",
+        feature="gen",
+        kind="outcome",
+        workspace=args.cwd,
+        summary=(
+            f"Generated source for: {str(args.prompt).strip()}. "
+            "No generated source or piped content was persisted in memory."
+        ),
+        tags=("generation",),
+        files=(),
+        outcome="complete",
+        model=node.model,
+    )
     return 0
 
 
@@ -2950,6 +3183,11 @@ def cmd_qa(node: Node, args: argparse.Namespace) -> int:
         "deterministic_findings:\n"
         f"{json.dumps(builtin_findings, ensure_ascii=True)}"
     )
+    prompt = append_retrieved_memory(
+        prompt,
+        "quality assurance " + " ".join(str(path) for path in files),
+        str(getattr(args, "cwd", ".")),
+    )
     try:
         raw, node_name = generate_local(
             node,
@@ -3003,6 +3241,20 @@ def cmd_qa(node: Node, args: argparse.Namespace) -> int:
             }
         )
     )
+    capture_memory(
+        source="crapsh",
+        feature="qa",
+        kind="outcome",
+        workspace=str(getattr(args, "cwd", ".")),
+        summary=(
+            f"QA reviewed {len(files)} input file(s). {summary} "
+            f"Findings={len(findings)}."
+        ),
+        tags=("qa",),
+        files=tuple(str(path) for path in files),
+        outcome="complete",
+        model=node.model,
+    )
     return 0
 
 
@@ -3045,6 +3297,11 @@ def generate_natural_plan(
         f"title: {title or '(none)'}\n"
         f"piped_context:\n{piped_context}"
     )
+    prompt = append_retrieved_memory(
+        prompt,
+        title or "shell plan",
+        cwd,
+    )
     raw, _ = generate_local(
         node,
         prompt,
@@ -3085,6 +3342,7 @@ def cmd_plan_editor(node: Node, args: argparse.Namespace) -> int:
 
     initial_text = str(getattr(args, "initial", "")).strip()
     initial_title = re.sub(r"^#\s*", "", initial_text).strip()
+    plan_title = initial_title
     initial = initial_text.splitlines() if initial_text else [""]
     pipe_seed = bool(piped_context)
     if piped_context:
@@ -3095,6 +3353,7 @@ def cmd_plan_editor(node: Node, args: argparse.Namespace) -> int:
                 initial_title,
                 piped_context,
             )
+            plan_title = generated_title
         except Exception as error:
             print(
                 f"[crapsh] Plan generation failed: {error}",
@@ -3106,13 +3365,28 @@ def cmd_plan_editor(node: Node, args: argparse.Namespace) -> int:
             *steps,
         ]
     try:
-        return planui.run_editor(
+        rc = planui.run_editor(
             cwd=cwd,
             state_dir=state_dir,
             shell=shell,
             initial=initial,
             pipe_seed=pipe_seed,
         )
+        capture_memory(
+            source="crapsh",
+            feature="plan_editor",
+            kind="outcome",
+            workspace=str(cwd),
+            summary=(
+                f"Planner editor closed for: {plan_title or 'untitled plan'}. "
+                f"Generated steps={len(initial) - 1}."
+            ),
+            tags=("plan", "neovim"),
+            files=(),
+            outcome="complete" if rc == 0 else "failure",
+            model=node.model,
+        )
+        return rc
     except (OSError, RuntimeError) as error:
         print(f"[crapsh] Plan editor unavailable: {error}", file=sys.stderr)
         return 1
@@ -3131,6 +3405,20 @@ def cmd_translate_plan_line(node: Node, args: argparse.Namespace) -> int:
         print(str(error), file=sys.stderr)
         return 1
     print(command)
+    capture_memory(
+        source="crapsh",
+        feature="planline",
+        kind="outcome",
+        workspace=args.cwd,
+        summary=(
+            f"Translated plan step: {str(args.natural_line).strip()}. "
+            "The generated shell command was not stored in memory."
+        ),
+        tags=("plan", "translation"),
+        files=(),
+        outcome="complete",
+        model=node.model,
+    )
     return 0
 
 
@@ -3178,6 +3466,11 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
         f"last_output_tail:\n{output_tail}\n"
         f"last_digest:\n{digest}"
     )
+    prompt = append_retrieved_memory(
+        prompt,
+        request or "next shell actions",
+        args.cwd,
+    )
     try:
         raw, node_name = generate_local(
             node,
@@ -3209,6 +3502,20 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
         return 1
 
     print(json.dumps({"node": node_name, "actions": actions}))
+    capture_memory(
+        source="crapsh",
+        feature="plan",
+        kind="outcome",
+        workspace=args.cwd,
+        summary=(
+            f"Planned next actions for: {request or 'recent shell state'}. "
+            f"Candidate_count={len(actions)}."
+        ),
+        tags=("plan", "shell"),
+        files=(),
+        outcome="complete",
+        model=node.model,
+    )
     return 0
 
 
@@ -3395,6 +3702,11 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
         f"history:\n{args.history or '(none)'}\n"
         f"last_output_tail:\n{args.output_tail or '(none)'}"
     )
+    prompt = append_retrieved_memory(
+        prompt,
+        str(args.goal),
+        args.cwd,
+    )
     node_name = "planner-script"
     if args.step == 0 and script_path is not None:
         try:
@@ -3579,6 +3891,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_context.add_argument("--max-context", type=int, default=32768)
     p_warm = sub.add_parser("warm")
     p_warm.add_argument("--timeout", type=float, default=30)
+    p_memory = sub.add_parser("memory")
+    p_memory.add_argument(
+        "memory_args",
+        nargs=argparse.REMAINDER,
+        help="arguments forwarded to the memory manager",
+    )
     p_autopilot_run = sub.add_parser("autopilot-run")
     p_autopilot_run.add_argument(
         "--script-file",
@@ -3721,6 +4039,10 @@ def main(argv: list[str] | None = None) -> int:
     """Run one crapsh command with cancellation-safe SIGINT handling."""
     signal.signal(signal.SIGINT, signal.default_int_handler)
     args = build_parser().parse_args(argv)
+    if args.subcmd == "memory":
+        import memory
+
+        return memory.main(args.memory_args)
     if args.subcmd == "autopilot-run":
         return cmd_autopilot_run(args)
     if args.subcmd == "autopilot-backup":

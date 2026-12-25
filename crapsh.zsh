@@ -19,6 +19,11 @@ typeset -g CRAPSH_CONTEXT_TIMEOUT="${CRAPSH_CONTEXT_TIMEOUT:-0.3}"
 typeset -g CRAPSH_CONTEXT_MAX="${CRAPSH_CONTEXT_MAX:-32768}"
 typeset -g CRAPSH_WARM_ON_START="${CRAPSH_WARM_ON_START:-1}"
 typeset -g CRAPSH_WARM_TIMEOUT="${CRAPSH_WARM_TIMEOUT:-30}"
+typeset -gx CRAPSH_MEMORY="${CRAPSH_MEMORY:-1}"
+typeset -gx CRAPSH_MEMORY_DB="${CRAPSH_MEMORY_DB:-${HOME}/.local/state/crapsh/memory.sqlite3}"
+typeset -gx CRAPSH_MEMORY_SESSION_ID="${CRAPSH_MEMORY_SESSION_ID:-$$-$EPOCHSECONDS}"
+typeset -gx CRAPSH_MEMORY_MAX_RESULTS="${CRAPSH_MEMORY_MAX_RESULTS:-3}"
+typeset -gx CRAPSH_MEMORY_MAX_CHARS="${CRAPSH_MEMORY_MAX_CHARS:-2000}"
 typeset -g CRAPSH_AUTOPILOT_DELAY="${CRAPSH_AUTOPILOT_DELAY:-5}"
 typeset -g CRAPSH_AUTOPILOT_MAX_STEPS="${CRAPSH_AUTOPILOT_MAX_STEPS:-50}"
 typeset -g CRAPSH_AUTOPILOT_TIMEOUT="${CRAPSH_AUTOPILOT_TIMEOUT:-3600}"
@@ -384,6 +389,23 @@ sf() {
   return $rc
 }
 
+memory() {
+  local -a arguments=("$@")
+  local action="${arguments[1]:-}"
+  if [[ "$action" == "search" || "$action" == "list" ]]; then
+    local has_workspace=0
+    local argument
+    for argument in "${arguments[@]:1}"; do
+      [[ "$argument" == "--workspace" || "$argument" == --workspace=* ]] \
+        && has_workspace=1
+    done
+    if (( has_workspace == 0 )); then
+      arguments=("$action" --workspace "$PWD" "${arguments[@]:1}")
+    fi
+  fi
+  python3 "$CRAPSH_PY" memory "${arguments[@]}"
+}
+
 _crapsh_autopilot_field() {
   local payload="$1"
   local field="$2"
@@ -467,6 +489,28 @@ print("  report: %s" % data.get("path", ""))
     return 1
   }
   return 0
+}
+
+_crapsh_autopilot_capture() {
+  case "${CRAPSH_MEMORY:-1}" in
+    1|true|yes|on) ;;
+    *) return 0 ;;
+  esac
+  local goal="$1"
+  local run_outcome="$2"
+  python3 "$CRAPSH_PY" memory capture \
+    --source crapsh \
+    --feature autopilot \
+    --kind outcome \
+    --workspace "$PWD" \
+    --summary "Autopilot goal: ${goal}. Outcome: ${run_outcome}." \
+    --tag autopilot \
+    --tag outcome \
+    --outcome "$run_outcome" \
+    --session-id "${CRAPSH_MEMORY_SESSION_ID:-process}" \
+    --model "${CRAPSH_MODEL:-qwen4-swift-iq4-xs}" \
+    >/dev/null || print -u2 \
+      "[crapsh memory] Could not capture autopilot outcome"
 }
 
 autopilot() {
@@ -570,6 +614,7 @@ autopilot() {
   local step_script="${CRAPSH_STATE_DIR}/autopilot.$$.$$.zsh"
   local backup_output="${CRAPSH_STATE_DIR}/autopilot-backup.$$.$$.out"
   local backup_path=""
+  local run_outcome="unknown"
   typeset -g _CRAPSH_AUTOPILOT_CANCELLED=0
   trap 'typeset -g _CRAPSH_AUTOPILOT_CANCELLED=1' INT TERM
 
@@ -586,6 +631,7 @@ autopilot() {
         local backup_rc=$?
         unset _CRAPSH_SPINNER_QUIET_ERROR
         if (( backup_rc != 0 )); then
+          run_outcome="failure"
           print -u2 \
             "[crapsh autopilot] Workspace backup failed; no action ran"
           [[ -s "$backup_output" ]] && cat -- "$backup_output" >&2
@@ -597,6 +643,7 @@ autopilot() {
             path
         )" || backup_path=""
         if [[ -z "$backup_path" ]]; then
+          run_outcome="failure"
           print -u2 "[crapsh autopilot] Invalid backup response"
           return 1
         fi
@@ -621,6 +668,7 @@ autopilot() {
 
     while (( step < CRAPSH_AUTOPILOT_MAX_STEPS )); do
       if (( EPOCHSECONDS - started >= CRAPSH_AUTOPILOT_TIMEOUT )); then
+        run_outcome="blocked"
         print -u2 "[crapsh autopilot] Stopped: time limit reached"
         return 1
       fi
@@ -650,6 +698,7 @@ autopilot() {
       unset _CRAPSH_SPINNER_QUIET_ERROR
       if (( planner_rc == 130 || planner_rc == 143 )) \
         || (( _CRAPSH_AUTOPILOT_CANCELLED )); then
+        run_outcome="cancelled"
         print -u2 "[crapsh autopilot] Cancelled"
         return 130
       fi
@@ -668,9 +717,11 @@ autopilot() {
         print -u2 "[crapsh autopilot] Invalid planner response"
         (( strikes++, step++ ))
       elif [[ "$action_status" == "done" ]]; then
+        run_outcome="complete"
         print -P "%F{green}[crapsh autopilot]%f $reason"
         return 0
       elif [[ "$action_status" == "blocked" ]]; then
+        run_outcome="blocked"
         print -u2 "[crapsh autopilot] Blocked: $reason"
         (( strikes++, step++ ))
       elif [[ "$action_status" == "ready" ]]; then
@@ -707,6 +758,7 @@ autopilot() {
           _crapsh_autopilot_countdown "$CRAPSH_AUTOPILOT_DELAY"
           local countdown_rc=$?
           if (( countdown_rc != 0 )); then
+            run_outcome="cancelled"
             print -u2 "[crapsh autopilot] Cancelled"
             return $countdown_rc
           fi
@@ -729,6 +781,7 @@ autopilot() {
           (( step++ ))
           if (( _CRAPSH_AUTOPILOT_CANCELLED )) \
             || (( last_exit == 130 || last_exit == 143 )); then
+            run_outcome="cancelled"
             print -u2 "[crapsh autopilot] Cancelled"
             return 130
           fi
@@ -747,14 +800,17 @@ autopilot() {
       fi
 
       if (( strikes >= CRAPSH_AUTOPILOT_MAX_FAILURES )); then
+        run_outcome="failure"
         print -u2 "[crapsh autopilot] Stopped: three strikes"
         return 1
       fi
     done
+    run_outcome="blocked"
     print -u2 "[crapsh autopilot] Stopped: step limit reached"
     return 1
   } always {
     _crapsh_autopilot_print_report "$backup_path"
+    _crapsh_autopilot_capture "$goal" "$run_outcome"
     rm -f -- "$next_output" "$step_script" "$backup_output"
   }
 }
