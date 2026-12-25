@@ -2991,6 +2991,11 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("vim.opt.mousemoveevent = false", script)
         self.assertIn("vim.opt.ttyfast = true", script)
         self.assertIn("remove_terminal_protocol", script)
+        self.assertIn(
+            'sanitize_terminal_protocol()\n  vim.cmd("silent! wall")\n'
+            "  write_mouse_capture()\n",
+            script,
+        )
         nvim = shutil.which("nvim")
         if nvim is None:
             self.skipTest("Neovim is unavailable")

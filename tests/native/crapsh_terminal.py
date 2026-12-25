@@ -156,7 +156,7 @@ def canonical_snapshot(screen: str) -> str:
 
 
 def render_snapshot(text: str) -> Image.Image:
-    """Render normalized terminal text into a fixed PNG canvas."""
+    """Render normalized high-contrast terminal text into a fixed PNG canvas."""
     image = Image.new(
         "RGB",
         (COLUMNS * 10, ROWS * 16),
@@ -164,11 +164,47 @@ def render_snapshot(text: str) -> Image.Image:
     )
     draw = ImageDraw.Draw(image)
     font = ImageFont.load_default()
-    for index, line in enumerate(text.splitlines()):
+    char_width = 6
+    lines = text.splitlines()
+    if lines:
+        banner, separator, _ = lines[0].partition(" ")
+        y = 8
+        banner_text = banner + separator
+        gauge = "ctx="
+        gauge_start = lines[0].rfind(gauge)
+        path_text = lines[0][len(banner_text):gauge_start].rstrip()
+        draw.rectangle(
+            (
+                8,
+                y,
+                8 + len(banner_text) * char_width,
+                y + 14,
+            ),
+            fill=(0, 0, 95),
+        )
         draw.text(
-            (8, 8 + index * 16),
-            line,
-            fill=(220, 220, 220),
+            (8, y),
+            banner_text,
+            fill=(255, 255, 255),
+            font=font,
+        )
+        draw.text(
+            (8 + len(banner_text) * char_width, y),
+            path_text,
+            fill=(0, 255, 255),
+            font=font,
+        )
+        draw.text(
+            (8 + gauge_start * char_width, y),
+            lines[0][gauge_start:],
+            fill=(0, 255, 255),
+            font=font,
+        )
+    if len(lines) > 1:
+        draw.text(
+            (8, 24),
+            lines[1],
+            fill=(255, 255, 255),
             font=font,
         )
     return image

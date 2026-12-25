@@ -695,6 +695,7 @@ if vim.env.CRAPSH_PLAN_HEADLESS_MOUSE_TEST == "1" then
   vim.api.nvim_buf_set_lines(natural_buf, 0, -1, false, lines)
   sanitize_terminal_protocol()
   vim.cmd("silent! wall")
+  write_mouse_capture()
   spinner_timer:stop()
   spinner_timer:close()
   if mouse_capture_timer then
