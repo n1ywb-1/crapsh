@@ -722,7 +722,15 @@ autopilot() {
         return 0
       elif [[ "$action_status" == "blocked" ]]; then
         run_outcome="blocked"
+        local blocked_command=""
+        blocked_command="$(
+          _crapsh_autopilot_field "$next_json" action.cmd
+        )" 2>/dev/null || blocked_command=""
         print -u2 "[crapsh autopilot] Blocked: $reason"
+        if [[ -n "$blocked_command" ]]; then
+          print -u2 \
+            "[crapsh autopilot] Proposed (not executed): $blocked_command"
+        fi
         (( strikes++, step++ ))
       elif [[ "$action_status" == "ready" ]]; then
         local label=""

@@ -57,6 +57,8 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - explicit foreground autopilot with typed-goal, buffer-goal, and planner-script
   entry
 - strict one-action autopilot JSON and terminal done/blocked states
+- blocked terminal states print the proposed command explicitly with a
+  "not executed" label
 - Qwen thinking enabled only for autopilot, with hidden reasoning discarded
   between steps and a separate 1024-token output cap
 - deterministic command policy plus Kev read-only/mutating risk gating

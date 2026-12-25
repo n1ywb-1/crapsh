@@ -1223,6 +1223,57 @@ class TestAutopilotSandbox(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertIn("three strikes", proc.stderr)
 
+    def test_zsh_autopilot_prints_blocked_proposed_command(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fake_client = root / "fake_crapsh.py"
+            fake_client.write_text(
+                textwrap.dedent(
+                    f"""\
+                    import json
+                    import sys
+
+                    if sys.argv[1] == "autopilot-next":
+                        print(json.dumps({{
+                            "node": "test",
+                            "status": "blocked",
+                            "reason": "risk classification is unclear",
+                            "action": {{
+                                "label": "Check staged files",
+                                "cmd": "git diff --cached",
+                            }},
+                        }}))
+                    """
+                ),
+                encoding="utf-8",
+            )
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_PY="{fake_client}"\n'
+                f'CRAPSH_STATE_DIR="{root}"\n'
+                "CRAPSH_AUTOPILOT_BACKUP=0\n"
+                "CRAPSH_AUTOPILOT_DELAY=0\n"
+                "CRAPSH_AUTOPILOT_MAX_STEPS=10\n"
+                "CRAPSH_AUTOPILOT_MAX_FAILURES=3\n"
+                'autopilot "inspect staged changes"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+                cwd=tmp,
+            )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(
+            "Blocked: risk classification is unclear",
+            proc.stderr,
+        )
+        self.assertIn(
+            "git diff --cached",
+            proc.stderr,
+        )
+
     def test_zsh_autopilot_does_not_reexecute_a_repeated_failure(
         self,
     ) -> None:

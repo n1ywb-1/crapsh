@@ -669,6 +669,10 @@ limit is reached, or three consecutive commands are blocked or fail. A
 successful command resets the strike count. Repeating a command that just
 failed consumes another strike without executing it again.
 
+When Kev or deterministic policy blocks a proposed action, Crapsh prints the
+reason and the proposed command as `Proposed (not executed)`. This makes the
+three-strike stop explainable without weakening the execution boundary.
+
 The change report includes added, modified, and removed non-Git paths,
 including untracked files. Crapsh prints a bounded summary at the end of every
 run, including cancelled and three-strike exits, and saves the complete report
