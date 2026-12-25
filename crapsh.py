@@ -650,6 +650,10 @@ def is_destructive(cmd: str) -> bool:
     return False
 
 
+def agent_mode() -> bool:
+    return os.environ.get("AI_SH_MODE", "interactive") == "agent"
+
+
 def chunk_lines(lines: list[str], chunk_size: int = 80) -> list[str]:
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
@@ -895,24 +899,68 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
                 "placeholders": placeholders,
             },
         )
-    except Exception:
-        print(args.buffer)
+    except Exception as exc:
+        if agent_mode():
+            print(
+                json.dumps(
+                    {
+                        "cmd": args.buffer,
+                        "reason": str(exc),
+                        "node": "none",
+                    }
+                )
+            )
+        else:
+            print(args.buffer)
         return 1
 
     completed = raw.splitlines()[0].strip() if raw else args.buffer
     unresolved = completion_placeholders(completed) if placeholders else []
     if unresolved:
         reason = "Unresolved placeholder(s): " + ", ".join(unresolved)
-        print(f"[crapsh] {reason}", file=sys.stderr)
+        if agent_mode():
+            print(
+                json.dumps(
+                    {
+                        "cmd": args.buffer,
+                        "reason": reason,
+                        "node": node_name,
+                    }
+                )
+            )
+        else:
+            print(f"[crapsh] {reason}", file=sys.stderr)
         return 1
     if placeholders and not completion_preserves_template(
         args.buffer,
         completed,
     ):
         reason = "Completion changed non-placeholder text"
-        print(f"[crapsh] {reason}", file=sys.stderr)
+        if agent_mode():
+            print(
+                json.dumps(
+                    {
+                        "cmd": args.buffer,
+                        "reason": reason,
+                        "node": node_name,
+                    }
+                )
+            )
+        else:
+            print(f"[crapsh] {reason}", file=sys.stderr)
         return 1
-    print(completed)
+    if agent_mode():
+        print(
+            json.dumps(
+                {
+                    "cmd": completed,
+                    "reason": "",
+                    "node": node_name,
+                }
+            )
+        )
+    else:
+        print(completed)
     return 0
 
 
@@ -3142,6 +3190,8 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
 
 
 def cmd_tui(node: Node, args: argparse.Namespace) -> int:
+    if agent_mode():
+        return cmd_plan(node, args)
     if (
         not getattr(args, "force_tui", False)
         and not sys.stdin.isatty()

@@ -35,8 +35,6 @@ source /home/jeff/crapsh/crapsh.zsh
 The plugin is also sourced from `/home/jeff/.zshrc`.
 The launcher keeps global Zsh initialization enabled so terminfo key bindings
 and application-cursor mode match a normal interactive Zsh session.
-Sourcing the plugin always enables Crapsh's interactive features. To opt out,
-use a different shell configuration that does not source `crapsh.zsh`.
 
 ## Local configuration
 

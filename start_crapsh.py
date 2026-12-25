@@ -23,6 +23,7 @@ PLUGIN = ROOT / "crapsh.zsh"
 BUILT_IN = {
     "py": str(ROOT / "crapsh.py"),
     "state_dir": "/tmp/crapsh",
+    "ai_sh_mode": "interactive",
     "url": "http://127.0.0.1:8080",
     "model": "qwen4-swift-iq4-xs",
     "timeout": "300",
@@ -69,6 +70,7 @@ class LauncherSettings:
 
     py: Path
     state_dir: Path
+    ai_sh_mode: str
     url: str
     model: str
     timeout: float
@@ -208,6 +210,12 @@ def load_settings(
             _effective(parser, "state_dir"),
         )
     ).expanduser().resolve()
+    ai_sh_mode = _environment_override(
+        environment,
+        "AI_SH_MODE",
+        getattr(parsed, "ai_sh_mode", None),
+        _effective(parser, "ai_sh_mode"),
+    ).strip()
     url = _environment_override(
         environment,
         "CRAPSH_URL",
@@ -402,6 +410,10 @@ def load_settings(
 
     if timeout <= 0:
         raise LauncherError("timeouts must be positive")
+    if ai_sh_mode not in {"interactive", "agent"}:
+        raise LauncherError(
+            f"AI_SH_MODE must be interactive or agent: {ai_sh_mode}"
+        )
     if api_mode not in {"ollama", "openai", "auto"}:
         raise LauncherError(f"invalid CRAPSH_API_MODE: {api_mode}")
     if not url or not model:
@@ -497,6 +509,7 @@ def load_settings(
     return LauncherSettings(
         py=py,
         state_dir=state_dir,
+        ai_sh_mode=ai_sh_mode,
         url=url,
         model=model,
         timeout=timeout,
@@ -555,6 +568,7 @@ def build_environment(
             state_dir=Path(
                 _effective(parser, "state_dir")
             ).expanduser().resolve(),
+            ai_sh_mode=_effective(parser, "ai_sh_mode"),
             url=_effective(parser, "url"),
             model=_effective(parser, "model"),
             timeout=float(_effective(parser, "timeout")),
@@ -611,6 +625,7 @@ def build_environment(
         {
             "CRAPSH_PY": str(settings.py),
             "CRAPSH_STATE_DIR": str(settings.state_dir),
+            "AI_SH_MODE": settings.ai_sh_mode,
             "CRAPSH_API_MODE": settings.api_mode,
             "CRAPSH_URL": settings.url,
             "CRAPSH_MODEL": settings.model,
@@ -690,6 +705,7 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--plugin", type=Path)
     parser.add_argument("--user-zshrc", type=Path)
     parser.add_argument("--state-dir", type=Path)
+    parser.add_argument("--ai-sh-mode")
     parser.add_argument("--url")
     parser.add_argument("--model")
     parser.add_argument("--api-mode")
@@ -782,7 +798,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             for key in sorted(
                 key
                 for key in environment
-                if key.startswith("CRAPSH_")
+                if key == "AI_SH_MODE" or key.startswith("CRAPSH_")
             ):
                 print(f"{key}={shlex.quote(environment[key])}")
             print("ZDOTDIR_STARTUP:")
