@@ -588,6 +588,94 @@ def call_ollama_api(
     return str(body.get("response", "")).strip()
 
 
+_REASONING_STREAM_STARTED = False
+
+
+def _open_reasoning_tty() -> typing.TextIO | None:
+    """Open the controlling terminal for live reasoning display."""
+    try:
+        return open("/dev/tty", "w", encoding="utf-8")
+    except OSError:
+        return None
+
+
+def stream_reasoning_start(stream: typing.TextIO | None = None) -> None:
+    """Start one visible reasoning block."""
+    global _REASONING_STREAM_STARTED
+    if _REASONING_STREAM_STARTED:
+        return
+    _REASONING_STREAM_STARTED = True
+    marker = os.environ.get(
+        "CRAPSH_AUTOPILOT_REASONING_MARKER",
+        "",
+    ).strip()
+    if marker:
+        marker_path = pathlib.Path(marker)
+        try:
+            marker_path.parent.mkdir(
+                parents=True,
+                mode=0o700,
+                exist_ok=True,
+            )
+            marker_path.write_text(
+                "started\n",
+                encoding="utf-8",
+            )
+            marker_path.chmod(0o600)
+        except OSError:
+            pass
+    output = stream
+    try:
+        if output is None:
+            output = _open_reasoning_tty()
+        if output is not None:
+            output.write("\n[crapsh reasoning]\n")
+            output.flush()
+    except (OSError, UnicodeError):
+        pass
+
+
+def stream_reasoning_chunk(
+    text: str,
+    *,
+    stream: typing.TextIO | None = None,
+) -> None:
+    """Write one bounded reasoning chunk to a visible stream."""
+    chunk = text
+    if not chunk or not chunk.strip():
+        return
+    if len(chunk) > 400:
+        chunk = chunk[:397] + "..."
+    output = stream
+    try:
+        if output is None:
+            output = _open_reasoning_tty()
+        if output is not None:
+            if not _REASONING_STREAM_STARTED:
+                stream_reasoning_start(output)
+            output.write(chunk)
+            output.flush()
+    except (OSError, UnicodeError):
+        pass
+
+
+def stream_reasoning_end(stream: typing.TextIO | None = None) -> None:
+    """Finish one visible reasoning block."""
+    global _REASONING_STREAM_STARTED
+    if not _REASONING_STREAM_STARTED:
+        return
+    output = stream
+    try:
+        if output is None:
+            output = _open_reasoning_tty()
+        if output is not None:
+            output.write("\n[crapsh reasoning complete]\n")
+            output.flush()
+    except (OSError, UnicodeError):
+        pass
+    _REASONING_STREAM_STARTED = False
+
+
 def call_openai(
     node: Node,
     prompt: str,
@@ -597,6 +685,7 @@ def call_openai(
     routing_context: dict[str, typing.Any] | None = None,
     reasoning: bool = False,
     max_tokens: int | None = None,
+    reasoning_stream: typing.TextIO | None = None,
 ) -> str:
     """Call the local OpenAI-compatible chat-completions endpoint."""
     del json_mode
@@ -620,6 +709,16 @@ def call_openai(
     }
     if reasoning:
         payload["chat_template_kwargs"] = {"enable_thinking": True}
+        stream_enabled = (
+            reasoning_stream is not None
+            or os.environ.get(
+                "CRAPSH_AUTOPILOT_REASONING_STREAM",
+                "1",
+            ).strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
+        if stream_enabled:
+            payload["stream"] = True
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     elif task in {"next_actions", "shell_question"}:
@@ -639,23 +738,130 @@ def call_openai(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=node.timeout) as response:
-        body = json.loads(response.read().decode("utf-8"))
-    if not isinstance(body, dict):
-        raise ValueError("Local OpenAI response is not a JSON object")
-    choices = body.get("choices")
-    if not isinstance(choices, list) or not choices:
-        raise ValueError("Local OpenAI response has no choices")
-    first = choices[0]
-    if not isinstance(first, dict):
-        raise ValueError("Local OpenAI choice is not an object")
-    message = first.get("message")
-    if not isinstance(message, dict):
-        raise ValueError("Local OpenAI choice has no message")
-    content = message.get("content")
-    if not isinstance(content, str):
-        raise ValueError("Local OpenAI message content is not text")
-    return content.strip()
+    content_parts: list[str] = []
+    stream_active = bool(payload.get("stream"))
+    if stream_active:
+        stream_reasoning_start(reasoning_stream)
+    try:
+        with urllib.request.urlopen(req, timeout=node.timeout) as response:
+            if not stream_active:
+                body = json.loads(response.read().decode("utf-8"))
+            else:
+                body = None
+                raw_sse_text_parts: list[str] = []
+                streamed_reasoning_parts: list[str] = []
+                if reasoning_stream is not None:
+                    raw_lines = response.read().splitlines()
+                else:
+                    raw_lines = response
+                for raw_line in raw_lines:
+                    line = raw_line.decode(
+                        "utf-8",
+                        errors="replace",
+                    )
+                    raw_sse_text_parts.append(line)
+                    if not line:
+                        continue
+                    for record in line.splitlines():
+                        record = record.strip()
+                        if not record:
+                            continue
+                        if record.startswith("{"):
+                            body = json.loads(record)
+                            break
+                        if not record.startswith("data:"):
+                            continue
+                        data_text = record[5:].strip()
+                        if data_text == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_text)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(chunk, dict):
+                            continue
+                        choices = chunk.get("choices")
+                        if not isinstance(choices, list) or not choices:
+                            continue
+                        first = choices[0]
+                        if not isinstance(first, dict):
+                            continue
+                        delta = first.get("delta")
+                        if not isinstance(delta, dict):
+                            continue
+                        reasoning_text = (
+                            delta.get("reasoning_content")
+                            or delta.get("reasoning")
+                        )
+                        if isinstance(reasoning_text, str) and reasoning_text:
+                            streamed_reasoning_parts.append(reasoning_text)
+                            stream_reasoning_chunk(
+                                reasoning_text,
+                                stream=reasoning_stream,
+                            )
+                        content_text = delta.get("content")
+                        if isinstance(content_text, str) and content_text:
+                            content_parts.append(content_text)
+                        if not isinstance(content_text, str) or not content_text:
+                            delta_text = delta.get("text")
+                            if isinstance(delta_text, str) and delta_text:
+                                content_parts.append(delta_text)
+                            elif isinstance(first.get("text"), str):
+                                content_parts.append(first["text"])
+            if body is None and not content_parts:
+                raw_sse_text = "\n".join(raw_sse_text_parts)
+                streamed_reasoning = "".join(streamed_reasoning_parts)
+                for raw_reasoning in re.findall(
+                    r'"(?:reasoning_content|reasoning)"\s*:\s*"'
+                    r'((?:[^"\\]|\\.)*)"',
+                    raw_sse_text,
+                ):
+                    try:
+                        decoded_reasoning = json.loads(
+                            f'"{raw_reasoning}"'
+                        )
+                    except json.JSONDecodeError:
+                        continue
+                    if (
+                        isinstance(decoded_reasoning, str)
+                        and decoded_reasoning
+                        and decoded_reasoning not in streamed_reasoning
+                    ):
+                        stream_reasoning_chunk(
+                            decoded_reasoning,
+                            stream=reasoning_stream,
+                        )
+                for raw_content in re.findall(
+                    r'"content"\s*:\s*"((?:[^"\\]|\\.)*)"',
+                    raw_sse_text,
+                ):
+                    try:
+                        decoded = json.loads(f'"{raw_content}"')
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(decoded, str) and decoded:
+                        content_parts.append(decoded)
+    finally:
+        if stream_active:
+            stream_reasoning_end(reasoning_stream)
+    if body is not None:
+        choices = body.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise ValueError("Local OpenAI response has no choices")
+        first = choices[0]
+        if not isinstance(first, dict):
+            raise ValueError("Local OpenAI choice is not an object")
+        message = first.get("message")
+        if not isinstance(message, dict):
+            raise ValueError("Local OpenAI choice has no message")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise ValueError("Local OpenAI message content is not text")
+        return content.strip()
+    content = "".join(content_parts).strip()
+    if not content:
+        raise ValueError("Local OpenAI stream has no content")
+    return content
 
 
 def call_local(
@@ -667,6 +873,7 @@ def call_local(
     routing_context: dict[str, typing.Any] | None = None,
     reasoning: bool = False,
     max_tokens: int | None = None,
+    reasoning_stream: typing.TextIO | None = None,
 ) -> str:
     """Call the configured local API only."""
     api_mode = node.api_mode.strip().lower()
@@ -691,6 +898,7 @@ def call_local(
             routing_context=routing_context,
             reasoning=reasoning,
             max_tokens=max_tokens,
+            reasoning_stream=reasoning_stream,
         )
     try:
         return call_ollama_api(
@@ -715,6 +923,7 @@ def call_local(
             routing_context=routing_context,
             reasoning=reasoning,
             max_tokens=max_tokens,
+            reasoning_stream=reasoning_stream,
         )
 
 
@@ -727,6 +936,7 @@ def generate_local(
     routing_context: dict[str, typing.Any] | None = None,
     reasoning: bool = False,
     max_tokens: int | None = None,
+    reasoning_stream: typing.TextIO | None = None,
 ) -> tuple[str, str]:
     """Generate once from the local Lemur endpoint."""
     try:
@@ -739,6 +949,7 @@ def generate_local(
             routing_context=routing_context,
             reasoning=reasoning,
             max_tokens=max_tokens,
+            reasoning_stream=reasoning_stream,
         )
         return result, node.name
     except (
@@ -3743,10 +3954,14 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
     system = (
         "You are the next-action planner for a cautious local shell autopilot. "
         "Return ONLY one JSON object with one of these exact shapes: "
-        '{"status":"continue","reason":"why this is next",'
+        '{"status":"continue","reason":"why this is next","plan":'
+        '["short current plan step","short next plan step"],'
         '"action":{"label":"short label","cmd":"one shell command"}}, '
         '{"status":"done","reason":"why the goal is complete"}, or '
         '{"status":"blocked","reason":"why progress is unsafe or impossible"}. '
+        "Include up to 5 short, plain-language plan steps. Update the plan on "
+        "every continue response. Keep completed steps and the next step in the "
+        "list. Do not include shell commands in the plan."
         "Produce exactly one command and never multiple actions. The command "
         "must be one line, cwd-relative when possible, bounded, local, and "
         "suitable for a network-isolated writable workspace. Never propose "
@@ -3840,6 +4055,7 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
                     "node": node_name,
                     "status": proposal.status,
                     "reason": proposal.reason,
+                    "plan": list(proposal.plan),
                 }
             )
         )
@@ -3881,6 +4097,7 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
                             "label": proposal.label,
                             "cmd": display_command,
                         },
+                        "plan": list(proposal.plan),
                     }
                 )
             )
@@ -3921,6 +4138,7 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
                         "choice": choice,
                         "probabilities": probabilities,
                     },
+                    "plan": list(proposal.plan),
                 }
             )
         )
@@ -3930,6 +4148,7 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
         "node": node_name,
         "status": "ready",
         "reason": proposal.reason,
+        "plan": list(proposal.plan),
         "action": {
             "label": proposal.label,
             "cmd": display_command,

@@ -71,6 +71,7 @@ autopilot_max_failures = 3
 autopilot_risk_threshold = 0.75
 autopilot_reasoning = true
 autopilot_max_tokens = 1024
+autopilot_reasoning_stream = true
 autopilot_backup = true
 autopilot_backup_dir = /home/jeff/.local/state/crapsh/autopilot-backups
 autopilot_allowlist = /home/jeff/.local/state/crapsh/autopilot.allow.json
@@ -122,6 +123,7 @@ export CRAPSH_AUTOPILOT_MAX_FAILURES=3
 export CRAPSH_AUTOPILOT_RISK_THRESHOLD=0.75
 export CRAPSH_AUTOPILOT_REASONING=1
 export CRAPSH_AUTOPILOT_MAX_TOKENS=1024
+export CRAPSH_AUTOPILOT_REASONING_STREAM=1
 export CRAPSH_AUTOPILOT_BACKUP=1
 export CRAPSH_AUTOPILOT_BACKUP_DIR=~/.local/state/crapsh/autopilot-backups
 export CRAPSH_AUTOPILOT_ALLOWLIST=~/.local/state/crapsh/autopilot.allow.json
@@ -161,6 +163,11 @@ hidden reasoning and final JSON output to 1024 tokens per step by default.
 Only the final JSON action is retained; hidden `reasoning_content` is never
 fed into the next prompt, so it consumes temporary per-request KV capacity but
 does not accumulate as autopilot conversation history.
+Set `CRAPSH_AUTOPILOT_REASONING_STREAM=0` or pass
+`--no-stream-autopilot-reasoning` to keep reasoning hidden. The default streams
+reasoning text to `/dev/tty` while the model is planning.
+Prefill keeps the animated planning spinner. The first reasoning chunk
+clears that spinner and continues above the normal prompt/countdown output.
 `CRAPSH_AUTOPILOT_BACKUP` enables the default pre-run workspace backup and
 `CRAPSH_AUTOPILOT_BACKUP_DIR` selects its owner-private durable location.
 Backups are retained until explicitly removed.
@@ -685,6 +692,12 @@ The loop also stops when the model reports the goal complete, a step/time
 limit is reached, or three consecutive commands are blocked or fail. A
 successful command resets the strike count. Repeating a command that just
 failed consumes another strike without executing it again.
+
+Each autopilot planning turn prints a timestamp and live context gauge, then
+an optional plain-language plan with the next proposed action. The plan is
+model-generated working state, not a separate executable todo engine; the
+model reports `done` explicitly, and step/time/cancellation/three-strike
+guards remain authoritative stop conditions.
 
 When Kev or deterministic policy blocks a proposed action, Crapsh prints the
 reason and the proposed command as `Proposed (not executed)`. This makes the

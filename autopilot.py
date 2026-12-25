@@ -364,6 +364,7 @@ class Proposal:
     reason: str
     command: str
     label: str
+    plan: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -517,7 +518,7 @@ def parse_proposal(payload: object) -> Proposal:
     """Validate one strict next-action JSON response."""
     if not isinstance(payload, dict):
         raise ValueError("autopilot response is not a JSON object")
-    allowed_keys = {"status", "reason", "action"}
+    allowed_keys = {"status", "reason", "action", "plan"}
     unknown_keys = set(payload) - allowed_keys
     if unknown_keys:
         raise ValueError(
@@ -528,6 +529,22 @@ def parse_proposal(payload: object) -> Proposal:
     if status not in {"continue", "done", "blocked"}:
         raise ValueError("autopilot status is invalid")
     reason = _text_field(payload, "reason")
+    plan_raw = payload.get("plan", [])
+    if not isinstance(plan_raw, list):
+        raise ValueError("autopilot plan must be a string array")
+    plan_steps: list[str] = []
+    for step in plan_raw:
+        if not isinstance(step, str) or not step.strip():
+            raise ValueError("autopilot plan step is invalid")
+        step_text = step.strip()
+        if "\n" in step_text or "\r" in step_text:
+            raise ValueError("autopilot plan step must be one line")
+        if len(step_text) > 240:
+            raise ValueError("autopilot plan step is too long")
+        plan_steps.append(step_text)
+        if len(plan_steps) == 10:
+            break
+    plan = tuple(plan_steps)
     action = payload.get("action")
     if status != "continue":
         if action is not None:
@@ -537,6 +554,7 @@ def parse_proposal(payload: object) -> Proposal:
             reason=reason,
             command="",
             label="",
+            plan=plan,
         )
     if not isinstance(action, dict):
         raise ValueError("continuing autopilot response has no action")
@@ -553,6 +571,7 @@ def parse_proposal(payload: object) -> Proposal:
         reason=reason,
         command=command,
         label=label,
+        plan=plan,
     )
 
 

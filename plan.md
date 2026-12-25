@@ -63,6 +63,9 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
   `--clear`, never permitting deterministically denied commands
 - Qwen thinking enabled only for autopilot, with hidden reasoning discarded
   between steps and a separate 1024-token output cap
+- live `/dev/tty` reasoning streaming for autopilot, opt-outable and separate
+  from final strict JSON
+- timestamp, context gauge, and visible internal plan at every autopilot turn
 - deterministic command policy plus Kev read-only/mutating risk gating
 - narrow deterministic fallback for Kev-uncertain read-only/local test
   commands, bounded by a low destructive probability

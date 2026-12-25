@@ -42,6 +42,29 @@ class TestAutopilotPolicy(unittest.TestCase):
             "python3 -m unittest -v test_parser.py",
         )
 
+    def test_parse_proposal_accepts_visible_internal_plan(self) -> None:
+        proposal = autopilot.parse_proposal(
+            {
+                "status": "continue",
+                "reason": "Inspect then verify",
+                "plan": [
+                    "Inspect the staged diff",
+                    "Run the focused parser tests",
+                ],
+                "action": {
+                    "label": "Diff staged files",
+                    "cmd": "git diff --cached",
+                },
+            }
+        )
+        self.assertEqual(
+            proposal.plan,
+            (
+                "Inspect the staged diff",
+                "Run the focused parser tests",
+            ),
+        )
+
     def test_parse_proposal_rejects_multiple_actions_and_unsafe_shapes(
         self,
     ) -> None:
@@ -535,6 +558,10 @@ class TestAutopilotPolicy(unittest.TestCase):
             defaults["CRAPSH_AUTOPILOT_MAX_TOKENS"],
             "1024",
         )
+        self.assertEqual(
+            defaults["CRAPSH_AUTOPILOT_REASONING_STREAM"],
+            "1",
+        )
         self.assertEqual(defaults["CRAPSH_AUTOPILOT_KEY"], "^Xa")
 
         parsed = start_crapsh.parse_arguments(
@@ -550,6 +577,7 @@ class TestAutopilotPolicy(unittest.TestCase):
                 "--autopilot-risk-threshold",
                 "0.9",
                 "--no-autopilot-reasoning",
+                "--no-stream-autopilot-reasoning",
                 "--autopilot-max-tokens",
                 "1024",
                 "--no-autopilot-backup",
@@ -578,6 +606,10 @@ class TestAutopilotPolicy(unittest.TestCase):
         self.assertEqual(
             environment["CRAPSH_AUTOPILOT_MAX_TOKENS"],
             "1024",
+        )
+        self.assertEqual(
+            environment["CRAPSH_AUTOPILOT_REASONING_STREAM"],
+            "0",
         )
         self.assertEqual(
             defaults["CRAPSH_AUTOPILOT_BACKUP"],
@@ -1080,6 +1112,55 @@ class TestAutopilotSandbox(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("autopilot: function", proc.stdout)
         self.assertIn("_crapsh_autopilot_widget", proc.stdout)
+
+    def test_zsh_spinner_runs_during_prefill_until_reasoning_marker(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "reasoning.started"
+            code = (
+                f'source "{zsh_file}"\n'
+                f'CRAPSH_AUTOPILOT_REASONING_STREAM=1\n'
+                f'CRAPSH_AUTOPILOT_REASONING_MARKER="{marker}"\n'
+                '_crapsh_run_spinner '
+                f'"{tmp}/spinner.out" '
+                '"crapsh: autopilot planning" '
+                'zsh -c '
+                "'sleep 0.3; printf started > "
+                f'"{marker}"\'\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+            marker_exists = marker.is_file()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(marker_exists)
+        self.assertIn("⠋", proc.stderr)
+        self.assertNotIn("[crapsh autopilot] reasoning:", proc.stderr)
+
+    def test_zsh_autopilot_turn_status_includes_timestamp_context_and_plan(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        code = (
+            f'source "{zsh_file}"\n'
+            '_crapsh_autopilot_turn_status 2 '
+            '\'{"plan":["Inspect staged diff","Run focused tests"]}\'\n'
+        )
+        proc = subprocess.run(
+            ["zsh", "-f", "-c", code],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[crapsh autopilot 2]", proc.stdout)
+        self.assertRegex(proc.stdout, r"20\d{2}-\d{2}-\d{2}")
+        self.assertIn("ctx=", proc.stdout)
+        self.assertIn("1. Inspect staged diff", proc.stdout)
+        self.assertIn("2. Run focused tests", proc.stdout)
 
     def test_zsh_autopilot_allow_and_deny_commands_persist(
         self,

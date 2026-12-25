@@ -29,6 +29,10 @@ typeset -g CRAPSH_AUTOPILOT_MAX_STEPS="${CRAPSH_AUTOPILOT_MAX_STEPS:-50}"
 typeset -g CRAPSH_AUTOPILOT_TIMEOUT="${CRAPSH_AUTOPILOT_TIMEOUT:-3600}"
 typeset -g CRAPSH_AUTOPILOT_MAX_FAILURES="${CRAPSH_AUTOPILOT_MAX_FAILURES:-3}"
 typeset -g CRAPSH_AUTOPILOT_RISK_THRESHOLD="${CRAPSH_AUTOPILOT_RISK_THRESHOLD:-0.75}"
+typeset -gx CRAPSH_AUTOPILOT_REASONING_STREAM="${CRAPSH_AUTOPILOT_REASONING_STREAM:-1}"
+typeset -gx CRAPSH_AUTOPILOT_REASONING="${CRAPSH_AUTOPILOT_REASONING:-1}"
+typeset -gx CRAPSH_AUTOPILOT_MAX_TOKENS="${CRAPSH_AUTOPILOT_MAX_TOKENS:-1024}"
+typeset -gx CRAPSH_AUTOPILOT_REASONING_STREAM="${CRAPSH_AUTOPILOT_REASONING_STREAM:-1}"
 typeset -g CRAPSH_AUTOPILOT_BACKUP="${CRAPSH_AUTOPILOT_BACKUP:-1}"
 typeset -g CRAPSH_AUTOPILOT_BACKUP_DIR="${CRAPSH_AUTOPILOT_BACKUP_DIR:-${HOME}/.local/state/crapsh/autopilot-backups}"
 typeset -g CRAPSH_AUTOPILOT_ALLOWLIST="${CRAPSH_AUTOPILOT_ALLOWLIST:-${HOME}/.local/state/crapsh/autopilot.allow.json}"
@@ -446,6 +450,39 @@ _crapsh_autopilot_countdown() {
   return 0
 }
 
+_crapsh_autopilot_turn_status() {
+  local step="$1"
+  local next_json="$2"
+  local timestamp=""
+  local gauge="ctx=--/$CRAPSH_CONTEXT_MAX"
+  timestamp="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+  gauge="$(
+    python3 "$CRAPSH_PY" context \
+      --timeout "$CRAPSH_CONTEXT_TIMEOUT" \
+      --max-context "$CRAPSH_CONTEXT_MAX" 2>/dev/null
+  )"
+  [[ -n "$timestamp" ]] || timestamp="time=unknown"
+  [[ -n "$gauge" ]] || gauge="ctx=--/$CRAPSH_CONTEXT_MAX"
+  print -P \
+    "%F{cyan}[crapsh autopilot ${step}] ${timestamp} ${gauge}%f"
+  printf "%s" "$next_json" | python3 -c '
+import json
+import sys
+
+try:
+    data = json.load(sys.stdin)
+except (json.JSONDecodeError, UnicodeDecodeError):
+    raise SystemExit(0)
+plan = data.get("plan") if isinstance(data, dict) else None
+if not isinstance(plan, list) or not plan:
+    raise SystemExit(0)
+print("  Plan:")
+for index, step in enumerate(plan[:10], 1):
+    if isinstance(step, str) and step.strip():
+        print(f"    {index}. {step.strip()}")
+' 2>/dev/null
+}
+
 _crapsh_autopilot_print_report() {
   local backup_path="$1"
   [[ -n "$backup_path" ]] || return 0
@@ -723,6 +760,9 @@ autopilot() {
       fi
 
       _CRAPSH_SPINNER_QUIET_ERROR=1
+      local reasoning_marker="${CRAPSH_STATE_DIR}/autopilot.reasoning.$$.${step}"
+      rm -f -- "$reasoning_marker"
+      typeset -gx CRAPSH_AUTOPILOT_REASONING_MARKER="$reasoning_marker"
       _crapsh_run_spinner "$next_output" "crapsh: autopilot planning" \
         python3 "$CRAPSH_PY" autopilot-next \
         --cwd "$PWD" \
@@ -735,6 +775,8 @@ autopilot() {
         --output-tail "$output_tail" \
         "${script_args[@]}"
       local planner_rc=$?
+      unset CRAPSH_AUTOPILOT_REASONING_MARKER
+      rm -f -- "$reasoning_marker"
       unset _CRAPSH_SPINNER_QUIET_ERROR
       if (( planner_rc == 130 || planner_rc == 143 )) \
         || (( _CRAPSH_AUTOPILOT_CANCELLED )); then
@@ -745,6 +787,7 @@ autopilot() {
 
       local next_json=""
       [[ -s "$next_output" ]] && next_json="$(cat -- "$next_output")"
+      _crapsh_autopilot_turn_status "$step" "$next_json"
       local action_status=""
       local reason=""
       local parse_rc=0
@@ -919,11 +962,28 @@ _crapsh_run_spinner() {
   _CRAPSH_SPINNER_PID="$pid"
 
   while kill -0 "$pid" 2>/dev/null; do
-    if [[ -n "${WIDGET:-}" ]]; then
-      zle -R "${label} ${frames[$((phase % 10 + 1))]}"
+    if [[ "$label" == "crapsh: autopilot planning" ]] \
+      && [[ "${CRAPSH_AUTOPILOT_REASONING_STREAM:-1}" =~ ^(1|true|yes|on)$ ]]; then
+      local reasoning_marker="${CRAPSH_AUTOPILOT_REASONING_MARKER:-}"
+      if [[ -n "$reasoning_marker" && -e "$reasoning_marker" ]]; then
+        if [[ -n "${WIDGET:-}" ]]; then
+          zle -R ""
+        else
+          printf '\r\033[2K' >&2
+        fi
+      elif [[ -n "${WIDGET:-}" ]]; then
+        zle -R "${label} ${frames[$((phase % 10 + 1))]}"
+      else
+        printf '\r%s %s' \
+          "$label" "${frames[$((phase % 10 + 1))]}" >&2
+      fi
     else
-      printf '\r%s %s' \
-        "$label" "${frames[$((phase % 10 + 1))]}" >&2
+      if [[ -n "${WIDGET:-}" ]]; then
+        zle -R "${label} ${frames[$((phase % 10 + 1))]}"
+      else
+        printf '\r%s %s' \
+          "$label" "${frames[$((phase % 10 + 1))]}" >&2
+      fi
     fi
     if [[ -w /dev/tty ]]; then
       printf '\033[2 q' > /dev/tty

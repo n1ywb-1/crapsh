@@ -2293,6 +2293,110 @@ class TestCrapshUnit(unittest.TestCase):
             1024,
         )
 
+    @mock.patch.dict(
+        os.environ,
+        {"CRAPSH_AUTOPILOT_REASONING_STREAM": "1"},
+    )
+    def test_openai_reasoning_request_enables_streaming(self) -> None:
+        server, url = start_mock_server()
+        try:
+            node = crapsh.Node(
+                "lemur",
+                url,
+                "qwen4-swift-iq4-xs",
+                5.0,
+                "openai",
+            )
+            output = io.StringIO()
+            content = crapsh.call_openai(
+                node,
+                "Choose the next read-only command.",
+                "Return strict JSON.",
+                json_mode=True,
+                task="next_actions",
+                reasoning=True,
+                max_tokens=1024,
+                reasoning_stream=output,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("git status", content)
+        self.assertTrue(
+            MockOllamaHandler.last_payload["stream"]
+        )
+
+    def test_openai_sse_streams_reasoning_and_returns_final_content(
+        self,
+    ) -> None:
+        node = crapsh.Node(
+            "lemur",
+            "http://127.0.0.1:8080",
+            "qwen4-swift-iq4-xs",
+            5.0,
+            "openai",
+        )
+        payload = (
+            b'data: {"choices":[{"delta":{"reasoning_content":"I should "}}]}\n'
+            b'data: {"choices":[{"delta":{"reasoning_content":"inspect staged files.","'
+            b'"content":"{\\"status\\":\\"continue\\"}"}}]}\n'
+            b'data: [DONE]\n'
+        )
+        stream = io.StringIO()
+        with mock.patch(
+            "crapsh.urllib.request.urlopen",
+            return_value=io.BytesIO(payload),
+        ):
+            content = crapsh.call_openai(
+                node,
+                "Choose the next read-only command.",
+                "Return strict JSON.",
+                json_mode=True,
+                task="next_actions",
+                reasoning=True,
+                max_tokens=1024,
+                reasoning_stream=stream,
+            )
+        self.assertEqual(content, '{"status":"continue"}')
+        streamed = stream.getvalue()
+        self.assertIn("[crapsh reasoning]", streamed)
+        self.assertIn("I should inspect staged files.", streamed)
+        self.assertIn("[crapsh reasoning complete]", streamed)
+
+    def test_reasoning_stream_start_marks_spinner_handoff(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "reasoning.started"
+            stream = io.StringIO()
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "CRAPSH_AUTOPILOT_REASONING_MARKER": str(marker),
+                },
+            ):
+                crapsh._REASONING_STREAM_STARTED = False
+                crapsh.stream_reasoning_start(stream=stream)
+            self.assertTrue(marker.is_file())
+            self.assertIn("[crapsh reasoning]", stream.getvalue())
+            crapsh._REASONING_STREAM_STARTED = False
+
+    def test_reasoning_chunk_stream_prefix_is_bounded_and_visible(
+        self,
+    ) -> None:
+        output = io.StringIO()
+        crapsh.stream_reasoning_start(stream=output)
+        crapsh.stream_reasoning_chunk(
+            "I should inspect the staged diff.",
+            stream=output,
+        )
+        crapsh.stream_reasoning_end(stream=output)
+        self.assertIn("[crapsh reasoning]", output.getvalue())
+        self.assertIn(
+            "I should inspect the staged diff.",
+            output.getvalue(),
+        )
+
     def test_plan_session_creates_owner_only_buffers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = pathlib.Path(tmp)

@@ -67,6 +67,7 @@ BUILT_IN = {
     "autopilot_risk_threshold": "0.75",
     "autopilot_reasoning": "true",
     "autopilot_max_tokens": "1024",
+    "autopilot_reasoning_stream": "true",
     "autopilot_backup": "true",
     "autopilot_backup_dir": str(
         Path.home() / ".local/state/crapsh/autopilot-backups"
@@ -132,6 +133,7 @@ class LauncherSettings:
     autopilot_risk_threshold: float
     autopilot_reasoning: bool
     autopilot_max_tokens: int
+    autopilot_reasoning_stream: bool
     autopilot_backup: bool
     autopilot_backup_dir: Path
     autopilot_allowlist: Path
@@ -492,6 +494,12 @@ def load_settings(
         getattr(parsed, "autopilot_max_tokens", None),
         _effective(parser, "autopilot_max_tokens"),
     ).strip()
+    autopilot_reasoning_stream_raw = _environment_override(
+        environment,
+        "CRAPSH_AUTOPILOT_REASONING_STREAM",
+        getattr(parsed, "autopilot_reasoning_stream", None),
+        _effective(parser, "autopilot_reasoning_stream"),
+    ).strip().lower()
     autopilot_backup_raw = _environment_override(
         environment,
         "CRAPSH_AUTOPILOT_BACKUP",
@@ -681,6 +689,20 @@ def load_settings(
             f"invalid CRAPSH_AUTOPILOT_REASONING: "
             f"{autopilot_reasoning_raw}"
         )
+    if autopilot_reasoning_stream_raw not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        raise LauncherError(
+            f"invalid CRAPSH_AUTOPILOT_REASONING_STREAM: "
+            f"{autopilot_reasoning_stream_raw}"
+        )
     if not 64 <= autopilot_max_tokens <= 8192:
         raise LauncherError(
             "autopilot max tokens must be between 64 and 8192"
@@ -759,6 +781,12 @@ def load_settings(
             "on",
         },
         autopilot_max_tokens=autopilot_max_tokens,
+        autopilot_reasoning_stream=autopilot_reasoning_stream_raw in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        },
         autopilot_backup=autopilot_backup_raw in {
             "1",
             "true",
@@ -873,6 +901,10 @@ def build_environment(
             autopilot_max_tokens=int(
                 _effective(parser, "autopilot_max_tokens")
             ),
+            autopilot_reasoning_stream=_effective(
+                parser,
+                "autopilot_reasoning_stream",
+            ).strip().lower() in {"1", "true", "yes", "on"},
             autopilot_backup=_effective(
                 parser,
                 "autopilot_backup",
@@ -953,6 +985,9 @@ def build_environment(
             ),
             "CRAPSH_AUTOPILOT_MAX_TOKENS": str(
                 settings.autopilot_max_tokens
+            ),
+            "CRAPSH_AUTOPILOT_REASONING_STREAM": (
+                "1" if settings.autopilot_reasoning_stream else "0"
             ),
             "CRAPSH_AUTOPILOT_BACKUP": (
                 "1" if settings.autopilot_backup else "0"
@@ -1113,6 +1148,18 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     )
     parser.set_defaults(autopilot_reasoning=None)
     parser.add_argument("--autopilot-max-tokens", type=int)
+    reasoning_stream_group = parser.add_mutually_exclusive_group()
+    reasoning_stream_group.add_argument(
+        "--stream-autopilot-reasoning",
+        dest="autopilot_reasoning_stream",
+        action="store_true",
+    )
+    reasoning_stream_group.add_argument(
+        "--no-stream-autopilot-reasoning",
+        dest="autopilot_reasoning_stream",
+        action="store_false",
+    )
+    parser.set_defaults(autopilot_reasoning_stream=None)
     backup_group = parser.add_mutually_exclusive_group()
     backup_group.add_argument(
         "--autopilot-backup",
