@@ -2993,7 +2993,12 @@ class TestCrapshUnit(unittest.TestCase):
         nvim = shutil.which("nvim")
         if nvim is None:
             self.skipTest("Neovim is unavailable")
-        if os.environ.get("GITHUB_ACTIONS") == "1":
+        if os.environ.get("GITHUB_ACTIONS", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
             self.skipTest(
                 "Interactive planner PTY smoke is unavailable "
                 "on GitHub-hosted runners"
