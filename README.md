@@ -143,6 +143,17 @@ one feature:
 - `review_model`: dedicated change review
 - `system1_model`: purpose-built System One yes/no decisions
 
+To enable every automatic Crapsh behavior while keeping autopilot manual:
+
+```sh
+python3 start_crapsh.py --config profiles/all-automatics.ini
+```
+
+This profile enables post-command planning, automatic output summaries, idle
+planning, model warmup, persistent memory, and the context gauge. Autopilot is
+never started by launcher configuration; it remains available only when
+explicitly invoked.
+
 Environment variables override the INI:
 
 ```sh
@@ -967,7 +978,13 @@ cd /path/to/crapsh
 python3 -m unittest -v test_crapsh.py
 python3 -m mypy --strict crapsh.py planui.py start_crapsh.py test_crapsh.py
 python3 tests/native/crapsh_terminal.py
+sh tools/test-crapsh-prompt.sh
 ```
+
+For prompt-theme diagnostics, `zsh tools/render-crapsh-prompt.zsh adam1 2`
+traces every `precmd` hook while using isolated temporary state. The reusable
+development contract is also saved in
+`.github/skills/crapsh-zsh-prompt/SKILL.md`.
 
 ## License
 

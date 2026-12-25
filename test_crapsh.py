@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import pty
+import re
 import shutil
 import signal
 import socket
@@ -3157,6 +3158,26 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_WARM_ON_START"], "1")
         self.assertEqual(env["CRAPSH_WARM_TIMEOUT"], "30")
 
+    def test_all_automatics_profile_enables_non_autopilot_features(
+        self,
+    ) -> None:
+        profile = (
+            pathlib.Path(__file__).with_name("profiles")
+            / "all-automatics.ini"
+        )
+        settings = start_crapsh.load_settings(
+            start_crapsh.parse_arguments(["--config", str(profile)]),
+            {},
+        )
+        self.assertTrue(settings.plan_after_command)
+        self.assertTrue(settings.sf_after_command)
+        self.assertTrue(settings.idle_plan)
+        self.assertTrue(settings.warm_on_start)
+        self.assertTrue(settings.memory)
+        self.assertTrue(settings.context_gauge)
+        environment = start_crapsh.build_environment({}, settings)
+        self.assertNotIn("CRAPSH_AUTOPILOT_MODE", environment)
+
     def test_interactive_mode_has_no_runtime_switch(self) -> None:
         env = start_crapsh.build_environment({})
         self.assertNotIn("AI_SH_MODE", env)
@@ -4166,11 +4187,15 @@ class TestCrapshUnit(unittest.TestCase):
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(
-            "%F\\{cyan\\}ctx=256/32768%f$'\\n'%\\#\\ ",
+            "%B%F\\{cyan\\}ctx=256/32768%f$'\\n'%B%F\\{white\\}%\\#\\ ",
             proc.stdout,
         )
-        self.assertTrue(proc.stdout.startswith("PROMPT=%K\\{blue\\}user"))
-        self.assertIn("PADDING=19", proc.stdout)
+        self.assertTrue(
+            proc.stdout.startswith(
+                "PROMPT=%B%F\\{white\\}%K\\{17\\}user"
+            )
+        )
+        self.assertIn("PADDING=18", proc.stdout)
         self.assertIn("RPROMPT=existing", proc.stdout)
 
     def test_zsh_context_gauge_uses_two_line_layout(self) -> None:
@@ -4202,7 +4227,10 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("banner", proc.stdout)
         self.assertIn("ctx=256/32768", proc.stdout)
         self.assertEqual(proc.stdout.count("$'\\n'"), 1)
-        self.assertIn("$'\\n'%\\#\\ ", proc.stdout)
+        self.assertIn(
+            "$'\\n'%B%F\\{white\\}%\\#\\ ",
+            proc.stdout,
+        )
 
     def test_zsh_context_gauge_preserves_adam1_banner_through_precmd(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
@@ -4236,6 +4264,11 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.stdout.count("$'\\n'"), 2)
         self.assertNotIn("%F{cyan}ctx=256/32768%f\n", proc.stdout)
         self.assertIn("%n@%m", proc.stdout)
+        self.assertNotIn("\\C-M", proc.stdout)
+        self.assertIn("%B%F\\{white\\}%K\\{17\\}", proc.stdout)
+        self.assertIn("%B%F\\{cyan\\}", proc.stdout)
+        self.assertIn("%B%F\\{white\\}%\\#", proc.stdout)
+        self.assertIn("%B%F\\{cyan\\}ctx=256/32768", proc.stdout)
 
     def test_zsh_warm_on_start_runs_background_probe_once(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
@@ -4295,7 +4328,7 @@ class TestCrapshUnit(unittest.TestCase):
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("ctx=42/32768", proc.stdout)
-        self.assertIn("$'\\n'%\\ ", proc.stdout)
+        self.assertIn("$'\\n'%B%F\\{white\\}%\\ ", proc.stdout)
         self.assertNotRegex(proc.stdout, r"(?m)^ctx=42/32768$")
 
     def test_zsh_context_gauge_never_prints_standalone_gauge(self) -> None:
@@ -4323,6 +4356,35 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertNotIn("\nctx=", proc.stdout)
         self.assertIn("ctx=256/32768", proc.stdout)
         self.assertEqual(proc.stdout.count("$'\\n'"), 1)
+
+    def test_zsh_context_gauge_recovers_cleared_theme_prompt(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = pathlib.Path(tmp) / "context.cache"
+            cache.write_text("ctx=256/32768\n", encoding="utf-8")
+            code = (
+                "PROMPT='%K{blue}jeff@host%k /tmp %# '\n"
+                "COLUMNS=80\n"
+                f'source "{zsh_file}"\n'
+                '_crapsh_context_refresh() { :; }\n'
+                f'_CRAPSH_CONTEXT_CACHE="{cache}"\n'
+                "_crapsh_context_precmd\n"
+                "PROMPT=''\n"
+                "_crapsh_context_precmd\n"
+                'print -P -- "$PROMPT"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rendered = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
+        self.assertRegex(
+            rendered,
+            r"jeff@host /tmp +ctx=256/32768\n% ",
+        )
+        self.assertNotRegex(rendered, r"(?m)^ +ctx=256/32768$")
 
     def test_zsh_captures_combined_output(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

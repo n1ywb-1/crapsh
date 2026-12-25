@@ -306,8 +306,9 @@ def run_live_snapshot(
         parent_zdotdir.mkdir(mode=0o700)
         parent_zshrc = parent_zdotdir / ".zshrc"
         parent_zshrc.write_text(
-            "PROMPT='ci@host /tmp %# '\n"
-            "RPROMPT=''\n"
+            "autoload -Uz promptinit\n"
+            "promptinit\n"
+            "prompt adam1\n"
             "COLUMNS=80\n"
             "LINES=24\n"
             f'export CRAPSH_PY="{fake_client}"\n'

@@ -1775,6 +1775,19 @@ typeset -g _CRAPSH_RPROMPT="${RPROMPT:-}"
 typeset -g _CRAPSH_CONTEXT_CACHE="${CRAPSH_STATE_DIR}/context.cache"
 typeset -g _CRAPSH_GAUGE_PADDING=0
 
+_crapsh_high_contrast_prompt() {
+  local prompt="$1"
+  local blue_background='%K{blue}'
+  local white_on_dark_blue='%B%F{white}%K{17}'
+  local cyan_foreground='%F{cyan}'
+  local bright_cyan='%B%F{cyan}'
+  local green_foreground='%F{green}'
+  prompt="${prompt//$blue_background/$white_on_dark_blue}"
+  prompt="${prompt//$cyan_foreground/$bright_cyan}"
+  prompt="${prompt//$green_foreground/$bright_cyan}"
+  printf "%s" "$prompt"
+}
+
 _crapsh_context_refresh() {
   case "${CRAPSH_CONTEXT_GAUGE:-1}" in
     1|true|yes|on) ;;
@@ -1812,17 +1825,16 @@ _crapsh_context_precmd() {
   fi
 
   local base_prompt="$PROMPT"
-  if [[ -n "$_CRAPSH_PROMPT_RENDERED" && "$PROMPT" == *ctx=* ]]; then
+  if [[ -n "$_CRAPSH_PROMPT_RENDERED" \
+      && "$PROMPT" == "$_CRAPSH_PROMPT_RENDERED" ]]; then
     base_prompt=$_CRAPSH_PROMPT_BASE
-  elif [[ "$PROMPT" == "$_CRAPSH_PROMPT_RENDERED" ]]; then
-    base_prompt=$_CRAPSH_PROMPT_BASE
+  elif [[ -n "$PROMPT" ]]; then
+    _CRAPSH_PROMPT_BASE="$PROMPT"
   else
-    if [[ "$base_prompt" != *ctx=* ]]; then
-      _CRAPSH_PROMPT_BASE="$base_prompt"
-    elif [[ -n "$_CRAPSH_PROMPT_BASE" ]]; then
-      base_prompt=$_CRAPSH_PROMPT_BASE
-    fi
+    base_prompt=$_CRAPSH_PROMPT_BASE
   fi
+  [[ -n "$base_prompt" ]] || base_prompt="%# "
+  base_prompt="$(_crapsh_high_contrast_prompt "$base_prompt")"
   if [[ "$base_prompt" != *'%#'* ]]; then
     local header="$base_prompt"
     local input_marker="% "
@@ -1836,15 +1848,26 @@ _crapsh_context_precmd() {
       input_marker="# "
     fi
     header="${header% }"
+    local carriage_return=$'\r'
+    header="${header//\%\{${carriage_return}\%\}/}"
     header="${header//$'\n'/ }"
-    local expanded="${(%)header}"
-    local plain="${expanded//$'\033'\[[0-9;]##m/}"
-    local padding=$(( COLUMNS - ${#plain} - ${#gauge} ))
+    header="${header//$carriage_return/}"
+    local plain=""
+    if [[ "$header" == *'%~'* || "$header" == *'%<'* ]]; then
+      local display_path="$PWD"
+      [[ "$display_path" == "$HOME"* ]] \
+        && display_path="~${display_path#$HOME}"
+      plain="${USER:-user}@${HOST:-host} ${display_path}"
+    else
+      local expanded="${(%)header}"
+      plain="${expanded//$'\033'\[[0-9;]##m/}"
+    fi
+    local padding=$(( COLUMNS - ${#plain} - ${#gauge} - 1 ))
     (( padding < 0 )) && padding=0
     _CRAPSH_GAUGE_PADDING=$padding
     local spaces
     printf -v spaces "%*s" "$padding" ""
-    PROMPT="${header}${spaces}%F{cyan}${gauge}%f"$'\n'"${input_marker}"
+    PROMPT="${header}${spaces}%B%F{cyan}${gauge}%f"$'\n'"%B%F{white}${input_marker}"
     _crapsh_context_refresh
     _CRAPSH_PROMPT_RENDERED="$PROMPT"
     RPROMPT=$_CRAPSH_RPROMPT
@@ -1853,16 +1876,27 @@ _crapsh_context_precmd() {
   local header="${base_prompt%%'%#'*}"
   local input_suffix="${base_prompt#*'%#'}"
   header="${header% }"
+  local carriage_return=$'\r'
+  header="${header//\%\{${carriage_return}\%\}/}"
   header="${header//$'\n'/ }"
-  local expanded="${(%)header}"
-  local plain="${expanded//$'\033'\[[0-9;]##m/}"
-  local padding=$(( COLUMNS - ${#plain} - ${#gauge} ))
+  header="${header//$carriage_return/}"
+  local plain=""
+  if [[ "$header" == *'%~'* || "$header" == *'%<'* ]]; then
+    local display_path="$PWD"
+    [[ "$display_path" == "$HOME"* ]] \
+      && display_path="~${display_path#$HOME}"
+    plain="${USER:-user}@${HOST:-host} ${display_path}"
+  else
+    local expanded="${(%)header}"
+    plain="${expanded//$'\033'\[[0-9;]##m/}"
+  fi
+  local padding=$(( COLUMNS - ${#plain} - ${#gauge} - 1 ))
   (( padding < 0 )) && padding=0
   _CRAPSH_GAUGE_PADDING=$padding
   local spaces
   printf -v spaces "%*s" "$padding" ""
 
-  PROMPT="${header}${spaces}%F{cyan}${gauge}%f"$'\n'"%#${input_suffix}"
+  PROMPT="${header}${spaces}%B%F{cyan}${gauge}%f"$'\n'"%B%F{white}%#${input_suffix}"
   _CRAPSH_PROMPT_RENDERED="$PROMPT"
   RPROMPT=$_CRAPSH_RPROMPT
   _crapsh_context_refresh
