@@ -1350,6 +1350,38 @@ triage() {
 }
 
 change-review() {
+  if (( $# > 0 )) && [[ "$1" == "--menu" ]]; then
+    shift
+    if (( $+functions[fzf] )) || (( $+commands[fzf] )); then
+      local git_lines=""
+      git_lines="$(git -C "$PWD" log -30 \
+        --format='%h %ad %s' --date=short 2>/dev/null)"
+      local menu="Working tree (dirty) :: --working"$'\n'"Staged changes :: --staged"$'\n'"Latest commit :: --from HEAD"
+      local line
+      local commit
+      for line in ${(f)git_lines}; do
+        [[ -n "$line" ]] || continue
+        commit="${line%% *}"
+        menu+=$'\n'"$line :: --from $commit"
+      done
+      local selected
+      selected="$(printf '%s\n' "$menu" | fzf \
+        --prompt='change-review> ' \
+        --height=40% \
+        --reverse \
+        --select-1 \
+        --exit-0)"
+      (( $? == 0 )) || return $?
+      if [[ "$selected" == *" :: "* ]]; then
+        local args="${selected#* :: }"
+        change-review $=args
+      fi
+      return 0
+    fi
+    print -u2 "change-review --menu requires fzf"
+    return 1
+  fi
+
   local piped_context_file=""
   local -a stdin_args=()
   if [[ ! -t 0 ]]; then
@@ -1365,6 +1397,7 @@ change-review() {
 
   local scoped_staged=0
   local scoped_working=0
+  local from_commit=""
   local request=""
   local -a file_args=()
   local -a request_parts=()
@@ -1377,6 +1410,15 @@ change-review() {
       --working)
         scoped_working=1
         shift
+        ;;
+      --from)
+        (( $# >= 2 )) || {
+          print -u2 "usage: change-review [--from COMMIT] [--staged|--working]"
+          [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+          return 2
+        }
+        from_commit="$2"
+        shift 2
         ;;
       --request)
         (( $# >= 2 )) || {
@@ -1418,6 +1460,7 @@ change-review() {
   local -a scope_args=()
   (( scoped_staged == 1 )) && scope_args+=(--staged)
   (( scoped_working == 1 )) && scope_args+=(--working)
+  [[ -z "$from_commit" ]] || scope_args+=(--from "$from_commit")
 
   local review_output="${CRAPSH_STATE_DIR}/change-review.$$.out"
   _crapsh_run_spinner "$review_output" "crapsh: reviewing changes" \

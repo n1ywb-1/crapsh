@@ -1980,6 +1980,75 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn(str(source), prompt)
         self.assertIn("def broken(", prompt)
 
+    def test_change_review_parser_accepts_commit_range(self) -> None:
+        args = crapsh.build_parser().parse_args(
+            [
+                "change-review",
+                "--from",
+                "a1b2c3",
+            ]
+        )
+        self.assertEqual(args.subcmd, "change-review")
+        self.assertEqual(args.from_commit, "a1b2c3")
+        self.assertFalse(args.menu)
+
+        menu = crapsh.build_parser().parse_args(
+            [
+                "change-review",
+                "--menu",
+            ]
+        )
+        self.assertTrue(menu.menu)
+
+    def test_change_review_commit_diff_starts_at_selected_commit(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            commit_diff = (
+                "diff --git a/a.py b/a.py\n"
+                "--- a/a.py\n"
+                "+++ b/a.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+            )
+            with mock.patch(
+                "crapsh.subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    ["git", "diff"],
+                    0,
+                    commit_diff,
+                    "",
+                ),
+            ) as run:
+                diff_text, label = crapsh.build_change_review_diff(
+                    tmp,
+                    staged=False,
+                    working=False,
+                    named_files=[],
+                    from_commit="a1b2c3",
+                    menu=False,
+                )
+        self.assertEqual(label, "commits:a1b2c3..HEAD")
+        self.assertIn("a.py", diff_text)
+        argv = run.call_args.args[0]
+        self.assertIn("diff", argv)
+        self.assertIn("a1b2c3^", argv)
+        self.assertIn("HEAD", argv)
+
+    def test_zsh_change_review_menu_has_dirty_staged_and_git_log(
+        self,
+    ) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        self.assertIn("Working tree (dirty)", source_text)
+        self.assertIn("Staged changes", source_text)
+        self.assertIn('git -C "$PWD"', source_text)
+        self.assertIn("log -30", source_text)
+        self.assertIn("--from $commit", source_text)
+        self.assertIn("--working", source_text)
+        self.assertIn("--staged", source_text)
+
     def test_change_review_parser_accepts_scope_files_and_request(self) -> None:
         args = crapsh.build_parser().parse_args(
             [

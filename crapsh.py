@@ -2107,6 +2107,98 @@ def run_builtin_qa(
     return findings
 
 
+def choose_change_review_scope(cwd: str) -> tuple[str, str] | None:
+    """Choose dirty/staged/commit scope using fzf or a terminal fallback."""
+    git = shutil.which("git")
+    fzf = shutil.which("fzf")
+    if git is None:
+        raise ValueError("Git is unavailable")
+    log_result = subprocess.run(
+        [
+            git,
+            "-C",
+            cwd,
+            "log",
+            "-30",
+            "--format=%h %ad %s",
+            "--date=short",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    if log_result.returncode != 0:
+        raise ValueError(
+            log_result.stderr.strip() or "git log failed"
+        )
+    menu_lines = [
+        "Working tree (dirty) :: working",
+        "Staged changes :: staged",
+        "Latest commit :: commit:HEAD",
+    ]
+    for line in log_result.stdout.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        commit = text.split(" ", 1)[0]
+        menu_lines.append(f"{text} :: commit:{commit}")
+    if fzf:
+        try:
+            selected = subprocess.run(
+                [
+                    fzf,
+                    "--prompt=change-review> ",
+                    "--height=40%",
+                    "--reverse",
+                    "--select-1",
+                    "--exit-0",
+                ],
+                input="\n".join(menu_lines),
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+        except OSError as error:
+            raise ValueError(f"fzf unavailable: {error}") from error
+        if selected.returncode not in {0}:
+            return None
+        line = selected.stdout.strip()
+    else:
+        try:
+            tty = open("/dev/tty", "r+", encoding="utf-8")
+        except OSError as error:
+            raise ValueError(
+                f"No fzf and no controlling terminal: {error}"
+            ) from error
+        with tty:
+            for index, menu_line in enumerate(menu_lines, 1):
+                print(f"[{index}] {menu_line}", file=tty)
+            print(
+                "Select number (Enter to cancel): ",
+                end="",
+                file=tty,
+                flush=True,
+            )
+            choice = tty.readline().strip()
+        if not choice.isdigit():
+            return None
+        index = int(choice) - 1
+        if not 0 <= index < len(menu_lines):
+            return None
+        line = menu_lines[index]
+    if ":: " not in line:
+        return None
+    scope = line.split(":: ", 1)[1].strip()
+    if scope == "working":
+        return ("working", "")
+    if scope == "staged":
+        return ("staged", "")
+    if scope.startswith("commit:"):
+        return ("commits", scope.split(":", 1)[1])
+    return None
+
+
 def bound_change_review_diff(diff_text: str) -> str:
     """Bound diff context while preserving enough patch structure for review."""
     text = diff_text.strip()
@@ -2125,9 +2217,28 @@ def build_change_review_diff(
     staged: bool,
     working: bool,
     named_files: list[str],
+    from_commit: str = "",
+    menu: bool = False,
 ) -> tuple[str, str]:
     """Build a bounded staged, working, or named-file review context."""
     root = pathlib.Path(cwd).resolve()
+    if menu:
+        choice = choose_change_review_scope(str(root))
+        if choice is None:
+            return ("", "cancelled")
+        scope_choice, menu_commit = choice
+        if scope_choice == "working":
+            working = True
+            staged = False
+            from_commit = ""
+        elif scope_choice == "staged":
+            staged = True
+            working = False
+            from_commit = ""
+        else:
+            staged = False
+            working = False
+            from_commit = menu_commit
     if named_files:
         file_context, _ = build_qa_file_context(named_files, str(root))
         return (
@@ -2138,6 +2249,31 @@ def build_change_review_diff(
     git = shutil.which("git")
     if git is None:
         raise ValueError("Git is unavailable")
+    if from_commit:
+        commit = from_commit.strip()
+        if not commit:
+            raise ValueError("Starting commit must not be empty")
+        result = subprocess.run(
+            [
+                git,
+                "-C",
+                str(root),
+                "diff",
+                f"{commit}^",
+                "HEAD",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.strip() or "commit diff failed"
+            raise ValueError(detail)
+        return (
+            bound_change_review_diff(result.stdout),
+            f"commits:{commit}..HEAD",
+        )
     if staged:
         scope = ["diff", "--cached"]
         label = "staged"
@@ -3415,6 +3551,8 @@ def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
                 staged=bool(getattr(args, "staged", False)),
                 working=bool(getattr(args, "working", False)),
                 named_files=named_files,
+                from_commit=str(getattr(args, "from_commit", "")),
+                menu=bool(getattr(args, "menu", False)),
             )
         else:
             review_context, scope = build_change_review_diff(
@@ -3422,6 +3560,8 @@ def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
                 staged=bool(getattr(args, "staged", False)),
                 working=bool(getattr(args, "working", False)),
                 named_files=[],
+                from_commit=str(getattr(args, "from_commit", "")),
+                menu=bool(getattr(args, "menu", False)),
             )
     except ValueError as error:
         print(
@@ -4550,6 +4690,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_change_review.add_argument("--request", default="")
     p_change_review.add_argument("--staged", action="store_true")
     p_change_review.add_argument("--working", action="store_true")
+    p_change_review.add_argument("--from", dest="from_commit", default="")
+    p_change_review.add_argument("--menu", action="store_true")
     p_change_review.add_argument(
         "--file",
         dest="named_files",

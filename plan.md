@@ -14,6 +14,7 @@ OpenAI-compatible endpoint configured by `CRAPSH_URL`.
 - placeholder-aware completion for `{{field}}` and quoted `<field>`
 - `ask` shell-context questions with command-choice menus
 - `qa` file and piped-context quality assurance with local syntax/tool findings
+- `change-review` staged/working/commit-range diff review with a Git log menu
 - piped-context support for `ask` and `plan`
 - no-space pipe aliases for `|ask`, `|plan`, and `|qa`
 - TTY-aware output capture that bypasses editors, pagers, fzf, and other

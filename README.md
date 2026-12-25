@@ -44,7 +44,7 @@ use a different shell configuration that does not source `crapsh.zsh`.
 
 | Command | Purpose |
 | --- | --- |
-| `change-review [--staged\|--working] [--request TEXT] [file...]` | Review bounded staged/working diffs or named text files without editing |
+| `change-review [--staged\|--working\|--from COMMIT\|--menu] [--request TEXT] [file...]` | Review bounded staged/working/commit changes or named text files without editing |
 | `ask "question"` | Answer a shell/repository question; may offer read-only command choices |
 | `qa [file...]` | Run local quality checks and findings across named files or piped text |
 | `plan ["title"]` | Open the natural-language shell-plan editor |
@@ -522,6 +522,10 @@ Review the latest bounded code changes without editing them:
 change-review
 change-review --staged
 change-review --working
+change-review --from HEAD~3
+change-review --menu
+change-review --from HEAD~3
+change-review --menu
 change-review --staged "review security and error handling"
 git diff --cached | change-review
 change-review --file src/api.py --request "review this file"
@@ -531,6 +535,14 @@ With no diff scope, `change-review` prefers staged changes when present and
 falls back to the working diff. `--staged` and `--working` make the scope
 explicit. `--file` can name text files for a bounded file-oriented review,
 while piped text is used directly as the review context.
+Use `--from COMMIT` to review that commit through `HEAD`; `--from HEAD` reviews
+the latest commit. `--menu` opens `fzf` with Working tree (dirty), Staged
+changes, the latest commit, and recent Git log commits. The menu is available
+only when `fzf` is installed.
+Use `--from COMMIT` to review changes from that commit through `HEAD`. It
+reviews the starting commit and later commits; `--from HEAD` reviews the latest
+commit. `--menu` opens `fzf` with working changes, staged changes, the latest
+commit, and recent Git log commits.
 
 The result is a summary plus severity/file/line findings and safe corrective
 guidance. It does not edit files and does not present or execute shell actions.
