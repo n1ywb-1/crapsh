@@ -164,5 +164,6 @@ cd /path/to/crapsh
 python3 -m unittest -v test_memory.py test_crapsh.py test_autopilot.py
 python3 -m mypy --strict memory.py autopilot.py crapsh.py planui.py start_crapsh.py
 python3 -m mypy --strict test_memory.py test_crapsh.py test_autopilot.py
+python3 tests/native/crapsh_terminal.py
 zsh -n crapsh.zsh
 ```

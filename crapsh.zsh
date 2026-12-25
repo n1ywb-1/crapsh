@@ -1769,7 +1769,7 @@ _crapsh_warm_model() {
 }
 
 # Prompt context gauge
-typeset -g _CRAPSH_PROMPT_BASE="${PROMPT:-}"
+typeset -g _CRAPSH_PROMPT_BASE=""
 typeset -g _CRAPSH_PROMPT_RENDERED=""
 typeset -g _CRAPSH_RPROMPT="${RPROMPT:-}"
 typeset -g _CRAPSH_CONTEXT_CACHE="${CRAPSH_STATE_DIR}/context.cache"
@@ -1812,13 +1812,42 @@ _crapsh_context_precmd() {
   fi
 
   local base_prompt="$PROMPT"
-  if [[ "$PROMPT" == "$_CRAPSH_PROMPT_RENDERED" ]]; then
+  if [[ -n "$_CRAPSH_PROMPT_RENDERED" && "$PROMPT" == *ctx=* ]]; then
     base_prompt=$_CRAPSH_PROMPT_BASE
+  elif [[ "$PROMPT" == "$_CRAPSH_PROMPT_RENDERED" ]]; then
+    base_prompt=$_CRAPSH_PROMPT_BASE
+  else
+    if [[ "$base_prompt" != *ctx=* ]]; then
+      _CRAPSH_PROMPT_BASE="$base_prompt"
+    elif [[ -n "$_CRAPSH_PROMPT_BASE" ]]; then
+      base_prompt=$_CRAPSH_PROMPT_BASE
+    fi
   fi
-  _CRAPSH_PROMPT_BASE="$base_prompt"
-  if [[ "$base_prompt" != *%#* ]]; then
-    RPROMPT="${_CRAPSH_RPROMPT} %F{cyan}${gauge}%f"
+  if [[ "$base_prompt" != *'%#'* ]]; then
+    local header="$base_prompt"
+    local input_marker="% "
+    if [[ "$base_prompt" == *'% '* ]]; then
+      header="${base_prompt%'% '}"
+    elif [[ "$base_prompt" == *'$ '* ]]; then
+      header="${base_prompt%'$ '}"
+      input_marker="$ "
+    elif [[ "$base_prompt" == *'# '* ]]; then
+      header="${base_prompt%'# '}"
+      input_marker="# "
+    fi
+    header="${header% }"
+    header="${header//$'\n'/ }"
+    local expanded="${(%)header}"
+    local plain="${expanded//$'\033'\[[0-9;]##m/}"
+    local padding=$(( COLUMNS - ${#plain} - ${#gauge} ))
+    (( padding < 0 )) && padding=0
+    _CRAPSH_GAUGE_PADDING=$padding
+    local spaces
+    printf -v spaces "%*s" "$padding" ""
+    PROMPT="${header}${spaces}%F{cyan}${gauge}%f"$'\n'"${input_marker}"
     _crapsh_context_refresh
+    _CRAPSH_PROMPT_RENDERED="$PROMPT"
+    RPROMPT=$_CRAPSH_RPROMPT
     return 0
   fi
   local header="${base_prompt%%'%#'*}"

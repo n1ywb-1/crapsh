@@ -23,10 +23,12 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap fzf neovim rsync zsh
+          sudo apt-get install -y bubblewrap fzf neovim rsync tmux zsh
 
       - name: Install Python dependencies
-        run: python3 -m pip install --disable-pip-version-check "mypy==1.9.0"
+        run: >-
+          python3 -m pip install --disable-pip-version-check
+          "mypy==1.9.0" "Pillow==10.2.0"
 
       - name: Run unittest modules
         run: python3 -m unittest test_crapsh test_memory test_autopilot
@@ -36,6 +38,7 @@ jobs:
           python3 -m mypy --strict
           crapsh.py memory.py autopilot.py planui.py start_crapsh.py
           test_crapsh.py test_memory.py test_autopilot.py
+          tests/native/crapsh_terminal.py
 
       - name: Compile Python sources
         run: >-
@@ -45,3 +48,15 @@ jobs:
 
       - name: Check Zsh syntax
         run: zsh -n crapsh.zsh
+
+      - name: Run terminal visual snapshot
+        run: >-
+          python3 tests/native/crapsh_terminal.py
+          --actual-dir "$RUNNER_TEMP/crapsh-terminal"
+
+      - name: Upload terminal visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Crapsh Terminal Visual Evidence
+          path: ${{ runner.temp }}/crapsh-terminal/

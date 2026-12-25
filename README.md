@@ -966,6 +966,7 @@ crapsh's shell interface.
 cd /path/to/crapsh
 python3 -m unittest -v test_crapsh.py
 python3 -m mypy --strict crapsh.py planui.py start_crapsh.py test_crapsh.py
+python3 tests/native/crapsh_terminal.py
 ```
 
 ## License

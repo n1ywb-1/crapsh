@@ -2993,16 +2993,6 @@ class TestCrapshUnit(unittest.TestCase):
         nvim = shutil.which("nvim")
         if nvim is None:
             self.skipTest("Neovim is unavailable")
-        if os.environ.get("GITHUB_ACTIONS", "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }:
-            self.skipTest(
-                "Interactive planner PTY smoke is unavailable "
-                "on GitHub-hosted runners"
-            )
         with tempfile.TemporaryDirectory(
             ignore_cleanup_errors=True,
         ) as tmp:
@@ -4295,6 +4285,32 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("warm", arguments)
         self.assertIn("--timeout 30", arguments)
+
+    def test_zsh_context_gauge_handles_prompt_without_hash_marker(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = pathlib.Path(tmp) / "context.cache"
+            cache.write_text("ctx=42/32768\n", encoding="utf-8")
+            code = (
+                "PROMPT='jeff-Lemur-Pro% '\n"
+                "COLUMNS=80\n"
+                f'source "{zsh_file}"\n'
+                '_crapsh_context_refresh() { :; }\n'
+                f'CRAPSH_STATE_DIR="{tmp}"\n'
+                f'_CRAPSH_CONTEXT_CACHE="{cache}"\n'
+                "_crapsh_context_precmd\n"
+                "_crapsh_context_precmd\n"
+                'printf "PROMPT=%q\\nRPROMPT=%q\\n" "$PROMPT" "$RPROMPT"\n'
+            )
+            proc = subprocess.run(
+                ["zsh", "-f", "-c", code],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("ctx=42/32768", proc.stdout)
+        self.assertIn("$'\\n'%\\ ", proc.stdout)
+        self.assertNotRegex(proc.stdout, r"(?m)^ctx=42/32768$")
 
     def test_zsh_context_gauge_never_prints_standalone_gauge(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
