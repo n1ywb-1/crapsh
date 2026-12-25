@@ -20,6 +20,8 @@ import threading
 import time
 import typing
 import unittest
+import urllib.error
+import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
@@ -2084,6 +2086,64 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertIn("--request review security", arguments)
         self.assertIn("--stdin-file", arguments)
         self.assertIn("diff --git", piped)
+
+    def test_live_change_review_smoke(self) -> None:
+        """Run one harmless synthetic diff against the live Lemur endpoint."""
+        try:
+            with urllib.request.urlopen(
+                "http://127.0.0.1:8080/health",
+                timeout=5,
+            ) as response:
+                health = json.loads(
+                    response.read().decode("utf-8")
+                )
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            json.JSONDecodeError,
+            OSError,
+        ) as error:
+            self.skipTest(f"Lemur is unavailable: {error}")
+        if (
+            not isinstance(health, dict)
+            or health.get("status") != "ok"
+        ):
+            self.skipTest("Lemur health is unavailable")
+
+        try:
+            node = crapsh.load_config()
+        except ValueError as error:
+            self.skipTest(f"Lemur configuration unavailable: {error}")
+        args = argparse.Namespace(
+            cwd="/home/jeff/crapsh",
+            request="review this synthetic Python diff",
+            stdin_file=None,
+            named_files=[],
+            named_files_extra=[],
+            staged=True,
+            working=False,
+        )
+        synthetic_diff = (
+            "diff --git a/a.py b/a.py\n"
+            "--- a/a.py\n"
+            "+++ b/a.py\n"
+            "@@ -1,2 +1,3 @@\n"
+            "-x = 1\n"
+            "+x = 2\n"
+            "+print(x)\n"
+        )
+        with mock.patch(
+            "crapsh.build_change_review_diff",
+            return_value=(synthetic_diff, "piped"),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = crapsh.cmd_change_review(node, args)
+        self.assertEqual(rc, 0, buf.getvalue())
+        data = json.loads(buf.getvalue())
+        self.assertIsInstance(data.get("summary"), str)
+        self.assertIsInstance(data.get("findings"), list)
+        self.assertNotIn("actions", data)
 
     def test_local_change_review_returns_findings_without_actions(self) -> None:
         node = crapsh.Node(
