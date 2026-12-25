@@ -15,11 +15,30 @@ import hashlib
 import io
 import json
 import os
+import shutil
 
 import autopilot
 import crapsh
 import planui
 import start_crapsh
+
+
+def bubblewrap_available() -> bool:
+    """Return whether Bubblewrap can create an isolated test namespace."""
+    bwrap = shutil.which("bwrap")
+    if bwrap is None:
+        return False
+    try:
+        probe = subprocess.run(
+            [bwrap, "--ro-bind", "/", "/", "true"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
 
 
 class TestAutopilotPolicy(unittest.TestCase):
@@ -1016,16 +1035,16 @@ class TestAutopilotSandbox(unittest.TestCase):
         self.assertIn('writefile({ "autopilot" }', source)
 
     @unittest.skipUnless(
-        pathlib.Path("/usr/bin/bwrap").is_file()
-        and os.access("/usr/bin/bwrap", os.X_OK),
+        bubblewrap_available(),
         "Bubblewrap is unavailable",
     )
     def test_live_bwrap_allows_only_workspace_writes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             workspace = pathlib.Path(tmp)
+            host_ssh = pathlib.Path.home() / ".ssh"
             rc = autopilot.run_sandboxed(
                 "printf 'sandboxed\\n' > result.txt\n"
-                "test ! -e /home/jeff/.ssh\n",
+                f"test ! -e {host_ssh.as_posix()!r}\n",
                 workspace=workspace,
             )
             self.assertEqual(
@@ -1035,8 +1054,7 @@ class TestAutopilotSandbox(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     @unittest.skipUnless(
-        pathlib.Path("/usr/bin/bwrap").is_file()
-        and os.access("/usr/bin/bwrap", os.X_OK),
+        bubblewrap_available(),
         "Bubblewrap is unavailable",
     )
     def test_live_bwrap_supports_a_home_workspace_mount(self) -> None:
@@ -1056,8 +1074,7 @@ class TestAutopilotSandbox(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     @unittest.skipUnless(
-        pathlib.Path("/usr/bin/bwrap").is_file()
-        and os.access("/usr/bin/bwrap", os.X_OK)
+        bubblewrap_available()
         and pathlib.Path("/usr/bin/git").is_file(),
         "Bubblewrap or Git is unavailable",
     )

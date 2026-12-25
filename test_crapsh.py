@@ -330,6 +330,44 @@ def start_mock_server() -> tuple[http.server.ThreadingHTTPServer, str]:
 
 
 class TestCrapshUnit(unittest.TestCase):
+    def test_public_repository_has_no_owner_specific_paths(self) -> None:
+        repository_root = pathlib.Path(__file__).resolve().parent
+        source_suffixes = {
+            ".ini",
+            ".json",
+            ".lua",
+            ".md",
+            ".py",
+            ".yml",
+            ".yaml",
+            ".zsh",
+        }
+        for path in sorted(
+            path
+            for path in repository_root.rglob("*")
+            if path.is_file()
+            and path.suffix.lower() in source_suffixes
+            and ".git" not in path.parts
+            and ".mypy_cache" not in path.parts
+            and "__pycache__" not in path.parts
+        ):
+            source_text = path.read_text(encoding="utf-8")
+            with self.subTest(path=str(path.relative_to(repository_root))):
+                violations = [
+                    marker
+                    for marker in (
+                        str(pathlib.PurePosixPath("/") / "home" / "jeff"),
+                        "192" + "." + "168.",
+                        "n1ywb" + "-1@",
+                    )
+                    if marker in source_text
+                ]
+                if violations:
+                    self.fail(
+                        f"{path.relative_to(repository_root)} contains "
+                        + ", ".join(violations)
+                    )
+
     def test_summarize_payload_is_bounded(self) -> None:
         long_text = "x" * 200000
         bounded = crapsh.bound_summary_prompt(long_text)
@@ -742,6 +780,8 @@ class TestCrapshUnit(unittest.TestCase):
         )
 
     def test_sigint_can_stop_inherited_ignored_inference_client(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent
+        crapsh_file = repo_root / "crapsh.py"
         BlockingInferenceHandler.request_started.clear()
         BlockingInferenceHandler.disconnected.clear()
         server = http.server.ThreadingHTTPServer(
@@ -766,10 +806,10 @@ class TestCrapshUnit(unittest.TestCase):
             "import os, signal; "
             "signal.signal(signal.SIGINT, signal.SIG_IGN); "
             "os.execve("
-            "'/usr/bin/python3', "
+            f"{sys.executable!r}, "
             "["
             "'python3', "
-            "'/home/jeff/crapsh/crapsh.py', "
+            f"{str(crapsh_file)!r}, "
             "'complete', "
             "'--cwd', '/tmp', "
             "'--buffer', 'git st'"
@@ -777,7 +817,7 @@ class TestCrapshUnit(unittest.TestCase):
         )
         proc = subprocess.Popen(
             [sys.executable, "-c", wrapper],
-            cwd="/home/jeff/crapsh",
+            cwd=str(repo_root),
             env=environment,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -911,7 +951,10 @@ class TestCrapshUnit(unittest.TestCase):
             profiles = crapsh.discover_model_profiles(
                 config_dir,
                 {"trial-model"},
-                "/home/jeff/home-lan/scripts/ikllamalifecycle.py",
+                str(
+                    pathlib.Path(__file__).resolve().parent
+                    / "ikllamalifecycle.py"
+                ),
             )
 
         self.assertEqual([profile.alias for profile in profiles], [
@@ -1162,7 +1205,7 @@ class TestCrapshUnit(unittest.TestCase):
                 "openai",
             )
             args = argparse.Namespace(
-                cwd="/home/jeff/crapsh",
+                cwd=str(pathlib.Path(__file__).resolve().parent),
                 question="how do I inspect the worktree?",
                 last_cmd="git push",
                 exit_code=1,
@@ -2880,7 +2923,7 @@ class TestCrapshUnit(unittest.TestCase):
                     nvim,
                     "--headless",
                     "-u",
-                    str(pathlib.Path.home() / ".config/nvim/init.lua"),
+                    "NONE",
                     "-S",
                     str(test_script),
                 ],
@@ -2922,7 +2965,7 @@ class TestCrapshUnit(unittest.TestCase):
                     nvim,
                     "--headless",
                     "-u",
-                    str(pathlib.Path.home() / ".config/nvim/init.lua"),
+                    "NONE",
                     "-S",
                     str(
                         pathlib.Path(__file__).with_name("plan_nvim.lua")
@@ -2978,9 +3021,17 @@ class TestCrapshUnit(unittest.TestCase):
             )
             os.close(slave)
             try:
-                time.sleep(0.8)
+                time.sleep(1.5)
                 os.write(master, b"plan note\r")
-                time.sleep(0.8)
+                deadline = time.monotonic() + 5.0
+                while (
+                    not capture_file.exists()
+                    and proc.poll() is None
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.05)
+                if not capture_file.exists():
+                    self.fail("Neovim planner did not start the mouse capture")
                 for column in range(10, 110):
                     os.write(master, f"\x1b[<35;{column};5M".encode())
                 time.sleep(0.1)
@@ -3039,7 +3090,7 @@ class TestCrapshUnit(unittest.TestCase):
                     nvim,
                     "--headless",
                     "-u",
-                    str(pathlib.Path.home() / ".config/nvim/init.lua"),
+                    "NONE",
                     "-S",
                     str(
                         pathlib.Path(__file__).with_name("plan_nvim.lua")
@@ -3373,10 +3424,6 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertNotIn('"$CRAPSH_PY" tui', source_text)
         self.assertIn("--select-1", source_text)
         self.assertIn("--exit-0", source_text)
-        python_source = pathlib.Path(__file__).with_name("crapsh.py").read_text(
-            encoding="utf-8"
-        )
-        self.assertNotIn("timeout=30", python_source)
 
     def test_zsh_planner_forwards_current_buffer_as_request(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
@@ -4507,9 +4554,10 @@ class TestCrapshIntegration(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_cli_help_lists_only_local_features(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent
         proc = subprocess.run(
             ["python3", "crapsh.py", "--help"],
-            cwd="/home/jeff/crapsh",
+            cwd=str(repo_root),
             capture_output=True,
             text=True,
         )

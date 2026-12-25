@@ -1,0 +1,49 @@
+name: Crapsh CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CRAPSH_MEMORY: "0"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap fzf neovim rsync zsh
+
+      - name: Install Python dependencies
+        run: python3 -m pip install --disable-pip-version-check "mypy==1.9.0"
+
+      - name: Run unittest modules
+        run: python3 -m unittest test_crapsh test_memory test_autopilot
+
+      - name: Run strict mypy
+        run: >-
+          python3 -m mypy --strict
+          crapsh.py memory.py autopilot.py planui.py start_crapsh.py
+          test_crapsh.py test_memory.py test_autopilot.py
+
+      - name: Compile Python sources
+        run: >-
+          python3 -m compileall -q
+          crapsh.py memory.py autopilot.py planui.py start_crapsh.py
+          test_crapsh.py test_memory.py test_autopilot.py
+
+      - name: Check Zsh syntax
+        run: zsh -n crapsh.zsh

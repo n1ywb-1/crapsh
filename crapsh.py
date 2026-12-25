@@ -4617,11 +4617,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_models = sub.add_parser("models")
     p_models.add_argument(
         "--config-dir",
-        default="/home/jeff/home-lan/config",
+        default=str(pathlib.Path.home() / ".config/crapsh"),
     )
     p_models.add_argument(
         "--lifecycle-script",
-        default="/home/jeff/home-lan/scripts/ikllamalifecycle.py",
+        default="/usr/local/sbin/ikllamalifecycle",
     )
 
     for name in ("plan", "tui"):

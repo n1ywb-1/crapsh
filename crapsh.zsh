@@ -1641,8 +1641,8 @@ ikllama-status() {
 }
 
 model() {
-  local lifecycle="${CRAPSH_IKLLAMA_LIFECYCLE:-/home/jeff/home-lan/scripts/ikllamalifecycle.py}"
-  local config_dir="${CRAPSH_IKLLAMA_CONFIG_DIR:-/home/jeff/home-lan/config}"
+  local lifecycle="${CRAPSH_IKLLAMA_LIFECYCLE:-/usr/local/sbin/ikllamalifecycle}"
+  local config_dir="${CRAPSH_IKLLAMA_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/crapsh}"
   local output_file="${CRAPSH_STATE_DIR}/models.$$.out"
   python3 "$CRAPSH_PY" models \
     --config-dir "$config_dir" \

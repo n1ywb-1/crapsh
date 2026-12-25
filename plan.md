@@ -160,7 +160,7 @@ no `AI_SH_MODE` or global autopilot enable switch.
 Run:
 
 ```sh
-cd /home/jeff/crapsh
+cd /path/to/crapsh
 python3 -m unittest -v test_memory.py test_crapsh.py test_autopilot.py
 python3 -m mypy --strict memory.py autopilot.py crapsh.py planui.py start_crapsh.py
 python3 -m mypy --strict test_memory.py test_crapsh.py test_autopilot.py

@@ -31,10 +31,10 @@ Enter Zsh and source the plugin:
 
 ```sh
 exec zsh
-source /home/jeff/crapsh/crapsh.zsh
+source /path/to/crapsh/crapsh.zsh
 ```
 
-The plugin is also sourced from `/home/jeff/.zshrc`.
+The plugin is also sourced from `~/.zshrc`.
 The launcher keeps global Zsh initialization enabled so terminfo key bindings
 and application-cursor mode match a normal interactive Zsh session.
 Sourcing the plugin always enables Crapsh's interactive features. To opt out,
@@ -90,7 +90,7 @@ rg "TODO" src/ | plan "triage these matches"
 
 ## Local configuration
 
-The launcher reads `/home/jeff/crapsh/start_crapsh.ini`:
+The launcher reads `start_crapsh.ini` from the repository checkout:
 
 ```ini
 url = http://127.0.0.1:8080
@@ -110,7 +110,7 @@ system1_model =
 warm_on_start = true
 warm_timeout = 30
 memory = true
-memory_db = /home/jeff/.local/state/crapsh/memory.sqlite3
+memory_db = ~/.local/state/crapsh/memory.sqlite3
 memory_max_results = 3
 memory_max_chars = 2000
 autopilot_delay = 5
@@ -122,8 +122,8 @@ autopilot_reasoning = true
 autopilot_max_tokens = 1024
 autopilot_reasoning_stream = true
 autopilot_backup = true
-autopilot_backup_dir = /home/jeff/.local/state/crapsh/autopilot-backups
-autopilot_allowlist = /home/jeff/.local/state/crapsh/autopilot.allow.json
+autopilot_backup_dir = ~/.local/state/crapsh/autopilot-backups
+autopilot_allowlist = ~/.local/state/crapsh/autopilot.allow.json
 autopilot_key = ^Xa
 plan_after_command = false
 sf_after_command = false
@@ -233,19 +233,19 @@ The model switch is explicit; crapsh does not hot-swap server weights.
 Dry-run:
 
 ```sh
-python3 /home/jeff/crapsh/start_crapsh.py --dry-run
+python3 ./start_crapsh.py --dry-run
 ```
 
 Start Zsh:
 
 ```sh
-python3 /home/jeff/crapsh/start_crapsh.py
+python3 ./start_crapsh.py
 ```
 
 Enable optional modes:
 
 ```sh
-python3 /home/jeff/crapsh/start_crapsh.py \
+python3 ./start_crapsh.py \
   --plan-after-command \
   --sf-after-command \
   --idle-plan \
@@ -313,7 +313,7 @@ model
 ```
 
 crapsh discovers profiles from
-`/home/jeff/home-lan/config/ikllama-lifecycle*.ini`, checks their GGUF files,
+`~/.config/crapsh/ikllama-lifecycle*.ini`, checks their GGUF files,
 and reads `/v1/models` to mark the currently loaded alias. The active profile
 is shown with `*`; missing model files are shown as `[missing GGUF]`.
 
@@ -825,7 +825,7 @@ generation requests retain their existing output budgets and settings.
 Press `Ctrl+G`, or use:
 
 ```sh
-python3 /home/jeff/crapsh/crapsh.py tui \
+python3 ./crapsh.py tui \
   --cwd "$PWD" \
   --last-cmd 'make' \
   --exit-code 2 \
@@ -918,7 +918,7 @@ changed.
 Show Lemur's live KV-cache usage:
 
 ```sh
-python3 /home/jeff/crapsh/crapsh.py context
+python3 ./crapsh.py context
 ```
 
 Example:
@@ -963,7 +963,7 @@ crapsh's shell interface.
 ## Tests
 
 ```sh
-cd /home/jeff/crapsh
+cd /path/to/crapsh
 python3 -m unittest -v test_crapsh.py
 python3 -m mypy --strict crapsh.py planui.py start_crapsh.py test_crapsh.py
 ```
