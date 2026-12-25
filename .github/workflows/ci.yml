@@ -28,7 +28,7 @@ jobs:
       - name: Install Python dependencies
         run: >-
           python3 -m pip install --disable-pip-version-check
-          "mypy==1.9.0" "Pillow==10.2.0"
+          "mypy==1.9.0" "Pillow==10.2.0" "types-Pillow>=10,<11"
 
       - name: Run unittest modules
         run: python3 -m unittest test_crapsh test_memory test_autopilot
