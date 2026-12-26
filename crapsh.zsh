@@ -367,6 +367,28 @@ _crapsh_precmd() {
   _CRAPSH_LAST_CMD=""
 }
 
+# Summarize
+summarize() {
+  local log_file="${CRAPSH_STATE_DIR}/last.log"
+  "$@" > >(tee "$log_file") 2>&1
+  local rc=$?
+  if (( rc == 130 || rc == 143 )); then
+    return $rc
+  fi
+    local git_st=""
+    git_st="$(git status -s 2>/dev/null | head -n 10)"
+    local history_text=""
+    history_text="$(fc -ln -10 2>/dev/null)"
+    python3 "$CRAPSH_PY" summarize \
+      --log-file "$log_file" \
+      --exit-code "$rc" \
+      --cmd "$*" \
+      --cwd "$PWD" \
+      --git-status "$git_st" \
+      --history "$history_text" \
+  return $rc
+}
+
 # Context firewall wrapper: sf make -j8
 sf() {
   local log_file="${CRAPSH_STATE_DIR}/last.log"
