@@ -17,10 +17,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tomllib
 import typing
 import urllib.error
 import urllib.request
-import tomllib
 from contextlib import contextmanager, redirect_stdout
 
 
@@ -81,6 +81,12 @@ class ModelProfile:
     active: bool
     available: bool
     restart_command: str
+
+
+def _emit_ndjson(event: dict[str, typing.Any]) -> None:
+    """Write one flush-immediate NDJSON event to stdout."""
+    sys.stdout.write(json.dumps(event, ensure_ascii=True) + "\n")
+    sys.stdout.flush()
 
 
 def _read_model_profile_values(
@@ -700,6 +706,9 @@ def call_openai(
     reasoning: bool = False,
     max_tokens: int | None = None,
     reasoning_stream: typing.TextIO | None = None,
+    on_reasoning: typing.Callable[[str], None] | None = None,
+    on_content: typing.Callable[[str], None] | None = None,
+    force_stream: bool = False,
 ) -> str:
     """Call the local OpenAI-compatible chat-completions endpoint."""
     del json_mode
@@ -721,10 +730,13 @@ def call_openai(
         "temperature": 0.1,
         "routing_hints": hints,
     }
+    callback_stream = on_reasoning is not None or on_content is not None
     if reasoning:
         payload["chat_template_kwargs"] = {"enable_thinking": True}
         stream_enabled = (
-            reasoning_stream is not None
+            callback_stream
+            or force_stream
+            or reasoning_stream is not None
             or os.environ.get(
                 "CRAPSH_AUTOPILOT_REASONING_STREAM",
                 "1",
@@ -733,6 +745,8 @@ def call_openai(
         )
         if stream_enabled:
             payload["stream"] = True
+    elif force_stream or callback_stream:
+        payload["stream"] = True
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     elif task in {"next_actions", "shell_question"}:
@@ -754,7 +768,8 @@ def call_openai(
     )
     content_parts: list[str] = []
     stream_active = bool(payload.get("stream"))
-    if stream_active:
+    use_tty_reasoning = stream_active and not callback_stream
+    if use_tty_reasoning:
         stream_reasoning_start(reasoning_stream)
     try:
         with urllib.request.urlopen(req, timeout=node.timeout) as response:
@@ -764,7 +779,7 @@ def call_openai(
                 body = None
                 raw_sse_text_parts: list[str] = []
                 streamed_reasoning_parts: list[str] = []
-                if reasoning_stream is not None:
+                if reasoning_stream is not None and not callback_stream:
                     raw_lines = response.read().splitlines()
                 else:
                     raw_lines = response
@@ -809,19 +824,28 @@ def call_openai(
                         )
                         if isinstance(reasoning_text, str) and reasoning_text:
                             streamed_reasoning_parts.append(reasoning_text)
-                            stream_reasoning_chunk(
-                                reasoning_text,
-                                stream=reasoning_stream,
-                            )
+                            if on_reasoning is not None:
+                                on_reasoning(reasoning_text)
+                            elif use_tty_reasoning:
+                                stream_reasoning_chunk(
+                                    reasoning_text,
+                                    stream=reasoning_stream,
+                                )
                         content_text = delta.get("content")
                         if isinstance(content_text, str) and content_text:
                             content_parts.append(content_text)
+                            if on_content is not None:
+                                on_content(content_text)
                         if not isinstance(content_text, str) or not content_text:
                             delta_text = delta.get("text")
                             if isinstance(delta_text, str) and delta_text:
                                 content_parts.append(delta_text)
+                                if on_content is not None:
+                                    on_content(delta_text)
                             elif isinstance(first.get("text"), str):
                                 content_parts.append(first["text"])
+                                if on_content is not None:
+                                    on_content(first["text"])
             if body is None and not content_parts:
                 raw_sse_text = "\n".join(raw_sse_text_parts)
                 streamed_reasoning = "".join(streamed_reasoning_parts)
@@ -841,10 +865,13 @@ def call_openai(
                         and decoded_reasoning
                         and decoded_reasoning not in streamed_reasoning
                     ):
-                        stream_reasoning_chunk(
-                            decoded_reasoning,
-                            stream=reasoning_stream,
-                        )
+                        if on_reasoning is not None:
+                            on_reasoning(decoded_reasoning)
+                        elif use_tty_reasoning:
+                            stream_reasoning_chunk(
+                                decoded_reasoning,
+                                stream=reasoning_stream,
+                            )
                 for raw_content in re.findall(
                     r'"content"\s*:\s*"((?:[^"\\]|\\.)*)"',
                     raw_sse_text,
@@ -855,8 +882,10 @@ def call_openai(
                         continue
                     if isinstance(decoded, str) and decoded:
                         content_parts.append(decoded)
+                        if on_content is not None:
+                            on_content(decoded)
     finally:
-        if stream_active:
+        if use_tty_reasoning:
             stream_reasoning_end(reasoning_stream)
     if body is not None:
         choices = body.get("choices")
@@ -888,6 +917,9 @@ def call_local(
     reasoning: bool = False,
     max_tokens: int | None = None,
     reasoning_stream: typing.TextIO | None = None,
+    on_reasoning: typing.Callable[[str], None] | None = None,
+    on_content: typing.Callable[[str], None] | None = None,
+    force_stream: bool = False,
 ) -> str:
     """Call the configured local API only."""
     api_mode = node.api_mode.strip().lower()
@@ -913,6 +945,9 @@ def call_local(
             reasoning=reasoning,
             max_tokens=max_tokens,
             reasoning_stream=reasoning_stream,
+            on_reasoning=on_reasoning,
+            on_content=on_content,
+            force_stream=force_stream,
         )
     try:
         return call_ollama_api(
@@ -938,6 +973,9 @@ def call_local(
             reasoning=reasoning,
             max_tokens=max_tokens,
             reasoning_stream=reasoning_stream,
+            on_reasoning=on_reasoning,
+            on_content=on_content,
+            force_stream=force_stream,
         )
 
 
@@ -951,6 +989,9 @@ def generate_local(
     reasoning: bool = False,
     max_tokens: int | None = None,
     reasoning_stream: typing.TextIO | None = None,
+    on_reasoning: typing.Callable[[str], None] | None = None,
+    on_content: typing.Callable[[str], None] | None = None,
+    force_stream: bool = False,
 ) -> tuple[str, str]:
     """Generate once from the local Lemur endpoint."""
     try:
@@ -964,6 +1005,9 @@ def generate_local(
             reasoning=reasoning,
             max_tokens=max_tokens,
             reasoning_stream=reasoning_stream,
+            on_reasoning=on_reasoning,
+            on_content=on_content,
+            force_stream=force_stream,
         )
         return result, node.name
     except (
@@ -1297,7 +1341,7 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
         )
     prompt = f"cwd: {args.cwd}\npartial: {args.buffer}"
     try:
-        raw, node_name = generate_local(
+        raw, _ = generate_local(
             node,
             prompt,
             system,
@@ -3533,20 +3577,29 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
 
 def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
     """Review one bounded staged/working diff or named file set."""
+    stream_mode = bool(getattr(args, "stream", False))
+
+    def emit_error(scope: str, message: str) -> int:
+        if stream_mode:
+            _emit_ndjson({"type": "error", "scope": scope, "message": message})
+        else:
+            print(
+                json.dumps(
+                    {
+                        "node": "none",
+                        "summary": "",
+                        "findings": [],
+                        "scope": scope,
+                        "reason": message,
+                    }
+                )
+            )
+        return 1
+
     try:
         piped_context = read_piped_context(args)
     except ValueError as error:
-        print(
-            json.dumps(
-                {
-                    "node": "none",
-                    "summary": "",
-                    "findings": [],
-                    "reason": str(error),
-                }
-            )
-        )
-        return 1
+        return emit_error("(none)", str(error))
 
     named_files = list(getattr(args, "named_files", []))
     named_files.extend(
@@ -3556,7 +3609,7 @@ def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
         if piped_context:
             review_context = bound_change_review_diff(piped_context)
             scope = "piped"
-        elif named_files:
+        else:
             review_context, scope = build_change_review_diff(
                 str(getattr(args, "cwd", ".")),
                 staged=bool(getattr(args, "staged", False)),
@@ -3565,39 +3618,31 @@ def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
                 from_commit=str(getattr(args, "from_commit", "")),
                 menu=bool(getattr(args, "menu", False)),
             )
-        else:
-            review_context, scope = build_change_review_diff(
-                str(getattr(args, "cwd", ".")),
-                staged=bool(getattr(args, "staged", False)),
-                working=bool(getattr(args, "working", False)),
-                named_files=[],
-                from_commit=str(getattr(args, "from_commit", "")),
-                menu=bool(getattr(args, "menu", False)),
-            )
     except ValueError as error:
-        print(
-            json.dumps(
-                {
-                    "node": "none",
-                    "summary": "",
-                    "findings": [],
-                    "reason": str(error),
-                }
-            )
-        )
-        return 1
+        return emit_error("(none)", str(error))
 
     if not review_context:
-        print(
-            json.dumps(
+        if stream_mode:
+            _emit_ndjson(
                 {
+                    "type": "done",
                     "node": "none",
+                    "scope": scope,
                     "summary": "No changes found to review.",
                     "findings": [],
-                    "scope": scope,
                 }
             )
-        )
+        else:
+            print(
+                json.dumps(
+                    {
+                        "node": "none",
+                        "summary": "No changes found to review.",
+                        "findings": [],
+                        "scope": scope,
+                    }
+                )
+            )
         return 0
 
     system = (
@@ -3625,6 +3670,11 @@ def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
         "code review " + (request or scope),
         str(getattr(args, "cwd", ".")),
     )
+    on_reasoning = (
+        (lambda delta: _emit_ndjson({"type": "think", "delta": delta}))
+        if stream_mode
+        else None
+    )
     try:
         raw, node_name = generate_local(
             node,
@@ -3639,39 +3689,44 @@ def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
                 "named_files": named_files,
                 "diff": review_context,
             },
+            reasoning=node.autopilot_reasoning,
+            on_reasoning=on_reasoning,
+            force_stream=stream_mode,
         )
         parsed = parse_json_object(raw)
         summary = str(parsed.get("summary", "")).strip()
         findings = clean_qa_findings(parsed.get("findings"))
     except Exception as error:
-        print(
-            json.dumps(
-                {
-                    "node": "none",
-                    "summary": "",
-                    "findings": [],
-                    "scope": scope,
-                    "reason": str(error),
-                }
-            )
-        )
-        return 1
+        return emit_error(scope, str(error))
     if not summary:
         summary = (
             "No high-confidence review findings were reported."
             if not findings
             else "Change review found issues requiring attention."
         )
-    print(
-        json.dumps(
+    if stream_mode:
+        for finding in findings:
+            _emit_ndjson({"type": "finding", "data": finding})
+        _emit_ndjson(
             {
+                "type": "done",
                 "node": node_name,
+                "scope": scope,
                 "summary": summary,
                 "findings": findings,
-                "scope": scope,
             }
         )
-    )
+    else:
+        print(
+            json.dumps(
+                {
+                    "node": node_name,
+                    "summary": summary,
+                    "findings": findings,
+                    "scope": scope,
+                }
+            )
+        )
     capture_memory(
         source="crapsh",
         feature="change_review",
@@ -4703,6 +4758,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_change_review.add_argument("--working", action="store_true")
     p_change_review.add_argument("--from", dest="from_commit", default="")
     p_change_review.add_argument("--menu", action="store_true")
+    p_change_review.add_argument(
+        "--stream",
+        action="store_true",
+        help="emit NDJSON reasoning, finding, and completion events",
+    )
     p_change_review.add_argument(
         "--file",
         dest="named_files",

@@ -1355,6 +1355,7 @@ change-review() {
 Review tracked git changes (or piped stdin context) with crapsh.
 
 Options:
+  --stream              Stream output
   --staged              Review staged changes
   --working             Review unstaged working tree changes
   --from COMMIT         Review changes starting from COMMIT
@@ -1419,7 +1420,6 @@ Extra arguments after --menu are forwarded to the selected review."
 	local python_bin="${CRAPSH_PYTHON:-python3}"
 	local state_dir="${CRAPSH_STATE_DIR:-${TMPDIR:-/tmp}}"
 	local piped_context_file=""
-	local review_output="${state_dir}/change-review.$$.out"
 	local -a stdin_args=()
 	local -a scope_args=()
 	local -a file_args=()
@@ -1428,8 +1428,7 @@ Extra arguments after --menu are forwarded to the selected review."
 	local scoped_working=0
 	local from_commit=""
 	local request=""
-	local spinner_rc=0
-	local format_rc=0
+	local stream_rc=0
 
 	{
 		if [[ ! -t 0 ]]; then
@@ -1448,6 +1447,9 @@ Extra arguments after --menu are forwarded to the selected review."
 				(-h|--help)
 					print -r -- "$usage"
 					return 0
+					;;
+				(--stream)
+					shift
 					;;
 				(--staged)
 					scoped_staged=1
@@ -1505,56 +1507,95 @@ Extra arguments after --menu are forwarded to the selected review."
 		(( scoped_working == 1 )) && scope_args+=(--working)
 		[[ -z "$from_commit" ]] || scope_args+=(--from "$from_commit")
 
-		_crapsh_run_spinner "$review_output" "crapsh: reviewing changes" \
-			"$python_bin" "$CRAPSH_PY" change-review \
+		_crapsh_spinner_start "crapsh: reviewing changes"
+		"$python_bin" -u "$CRAPSH_PY" change-review \
+			--stream \
 			--cwd "$PWD" \
 			--request "$request" \
 			"${scope_args[@]}" \
 			"${file_args[@]}" \
-			"${stdin_args[@]}"
-		spinner_rc=$?
-
-		if (( spinner_rc == 0 )) && [[ -s "$review_output" ]]; then
-			"$python_bin" -c '
+			"${stdin_args[@]}" \
+		| "$python_bin" -u -c '
 import json
 import sys
 
-try:
-    data = json.load(sys.stdin)
-except (json.JSONDecodeError, UnicodeDecodeError):
-    raise SystemExit(2)
+thinking_open = False
+saw_terminal = False
+exit_code = 0
 
-print("[crapsh change-review] " + str(data.get("summary", "Review complete")))
-print("scope=" + str(data.get("scope", "(none)")))
-findings = data.get("findings")
-if not isinstance(findings, list):
-    findings = []
-for finding in findings:
-    if not isinstance(finding, dict):
+def close_thinking() -> None:
+    global thinking_open
+    if thinking_open:
+        sys.stderr.write("\n[crapsh reasoning complete]\n")
+        sys.stderr.flush()
+        thinking_open = False
+
+for raw_line in sys.stdin:
+    line = raw_line.strip()
+    if not line:
         continue
-    severity = str(finding.get("severity", "medium"))
-    file_name = str(finding.get("file", "(piped context)"))
-    line = finding.get("line", 0)
-    location = file_name
-    if type(line) is int and line > 0:
-        location += ":" + str(line)
-    message = str(finding.get("message", "")).strip()
-    if message:
-        print(f"[{severity}] {location} — {message}")
-    fix = str(finding.get("fix", "")).strip()
-    if fix:
-        print("  Fix: " + fix)
-' < "$review_output"
-			format_rc=$?
-			if (( format_rc != 0 )); then
-				print -u2 "[crapsh] Invalid change-review response"
-				return $format_rc
-			fi
-		fi
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        close_thinking()
+        sys.stderr.write(raw_line)
+        sys.stderr.flush()
+        continue
+    if not isinstance(event, dict):
+        continue
+    kind = event.get("type")
+    if kind == "think":
+        delta = event.get("delta")
+        if isinstance(delta, str) and delta:
+            if not thinking_open:
+                sys.stderr.write("\n[crapsh reasoning]\n")
+                thinking_open = True
+            sys.stderr.write(delta)
+            sys.stderr.flush()
+    elif kind == "finding":
+        close_thinking()
+        finding = event.get("data")
+        if isinstance(finding, dict):
+            severity = str(finding.get("severity", "medium"))
+            file_name = str(finding.get("file", "(piped context)"))
+            line_no = finding.get("line", 0)
+            location = file_name
+            if type(line_no) is int and line_no > 0:
+                location += ":" + str(line_no)
+            message = str(finding.get("message", "")).strip()
+            if message:
+                print(f"[{severity}] {location} — {message}", flush=True)
+            fix = str(finding.get("fix", "")).strip()
+            if fix:
+                print("  Fix: " + fix, flush=True)
+    elif kind == "done":
+        close_thinking()
+        saw_terminal = True
+        summary = str(event.get("summary", "Review complete")).strip()
+        scope = str(event.get("scope", "(none)")).strip()
+        print(f"[crapsh change-review] {summary}", flush=True)
+        print(f"scope={scope}", flush=True)
+    elif kind == "error":
+        close_thinking()
+        saw_terminal = True
+        exit_code = 1
+        scope = str(event.get("scope", "(none)")).strip()
+        message = str(event.get("message", "change-review failed")).strip()
+        sys.stderr.write(f"[crapsh change-review] ({scope}) {message}\n")
+        sys.stderr.flush()
 
-		return $spinner_rc
+close_thinking()
+if not saw_terminal:
+    sys.stderr.write("[crapsh] Incomplete change-review stream\n")
+    sys.stderr.flush()
+    raise SystemExit(2)
+raise SystemExit(exit_code)
+'
+		stream_rc=$?
+		_crapsh_spinner_stop
+		return $stream_rc
 	} always {
-		rm -f -- "$review_output"
+		_crapsh_spinner_stop
 		[[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
 	}
 }
