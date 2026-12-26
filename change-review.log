@@ -17,3 +17,35 @@ scope=working
   Fix: Consider printing a one-time informational message (e.g. to stderr) when the binary is missing but `CRAPSH_*_URL` variables are set, so the user knows why services aren't available.
 [info] crapsh.zsh:1773 — The 0.5-second health-check timeout is reasonable for loopback but may be tight under heavy system load, potentially causing unnecessary service restarts.
   Fix: Consider making the timeout configurable via an environment variable (e.g. `CRAPSH_HEALTH_TIMEOUT`) with 0.5 as the default.
+[crapsh reasoning complete]
+[high] crapsh.zsh:386 — `summarize()` builds `local -a args=(--cwd "$PWD")` and appends `--guide "$*"`, but the actual invocation never references `args`. It instead passes `$log_file`, `$git_st`, and `$history_text`, none of which are declared or set in this function, so they expand to empty strings. The documented guidance feature is silently dropped and `--cwd` is never forwarded.
+  Fix: Invoke the command with the prepared array, e.g. `python3 "$CRAPSH_PY" summarize "${args[@]}" --git-status "${git_st:-}" --history "${history_text:-}"`, and declare/initialize any variables actually intended, or remove them.
+[high] crapsh.py:3980 — `cmd_plan_editor` now hard-codes `pathlib.Path("/usr/bin/zsh")`, discarding the previous `os.environ.get("SHELL", ...)` lookup. On systems where zsh lives elsewhere (macOS `/bin/zsh`, custom installs) the editor launch fails with no fallback.
+  Fix: Restore the `$SHELL` lookup with a zsh fallback, or resolve via `shutil.which("zsh")` and emit a clear error when unavailable.
+[medium] .gitignore:60 — Removing the `*.log` rule means generated logs (including the newly committed `change-review.log` and any `services.log`) are now trackable and can be committed accidentally, potentially including sensitive command output.
+  Fix: Keep `*.log` ignored and add explicit negations only for files that must be versioned.
+[medium] crapsh.zsh:1875 — `_crapsh_start_services` appends to `${CRAPSH_STATE_DIR:-/tmp/crapsh}/services.log` without ensuring the parent directory exists; the redirect failure is masked by `2>/dev/null`, so all start-failure diagnostics are lost.
+  Fix: Create the directory before the first write (e.g. `mkdir -p "${log_file:h}"`) and avoid suppressing the mkdir error.
+[medium] crapsh.py:1385 — `cmd_summarize` now reads `sys.stdin.read()` when `--log-file` is omitted, with no check that stdin is not a TTY. Direct CLI invocation without a pipe blocks indefinitely waiting for input.
+  Fix: Guard with `sys.stdin.isatty()` and return a usage error, mirroring the zsh wrapper's check.
+[medium] crapsh.zsh:1440 — The `--stream` option is parsed and consumed in the argument loop but never added to `scope_args`; `--stream` is unconditionally passed to the Python command. The flag is therefore inert and the non-streaming output path is unreachable from the shell wrapper.
+  Fix: Either forward the flag into `scope_args` and branch on it, or remove the option from the usage text to avoid advertising non-functional behavior.
+[low] crapsh.zsh:1893 — `print -u2 "... ${output%%$'
+'*}"` leaves the parameter expansion unquoted; glob characters in `$output` can be expanded depending on shell options.
+  Fix: Quote the expansion: `"${output%%$'
+'*}"`.
+[low] crapsh.zsh:1490 — The rewritten `change-review` calls `_crapsh_spinner_start`/`_crapsh_spinner_stop`, replacing the previous `_crapsh_run_spinner`. `_crapsh_spinner_stop` is also invoked from the `always` block even on early `return 0` paths where the spinner was never started, and it is called twice on the normal path.
+  Fix: Verify both helpers exist and are idempotent, or track a started flag so `always` only stops an active spinner.
+[low] crapsh.zsh:1462 — `state_dir` falls back to `${TMPDIR:-/tmp}` while the Python side defaults `STATE_DIR` to `/tmp/crapsh`. The stdin temp file is now written to a different directory than the rest of the tool's state.
+  Fix: Use the same default as the Python module (`${CRAPSH_STATE_DIR:-/tmp/crapsh}`) for consistency.
+[low] change-review.log:1 — A generated review artifact is committed to the repository. It contains machine-generated findings that will drift from the code and adds noise to history.
+  Fix: Remove the file from version control and ignore it.
+[low] start_crapsh_heavy.py:12 — `PROFILE` is computed but never validated; if `profiles/all-automatics.ini` is missing the launcher defers the failure to `start_crapsh` with a less obvious message.
+  Fix: Check `PROFILE.exists()` and print a clear error before delegating.
+[info] crapsh.py:3814 — The new `cmd_qa` system prompt is a triple-quoted literal with surrounding newlines and indentation, so the concatenated prompt begins and ends with stray whitespace.
+  Fix: Use a single-line string or strip the literal to avoid leading/trailing whitespace in the prompt.
+[info] crapsh.py:3683 — `generate_local` is now called with `reasoning=node.autopilot_reasoning`, which changes default (non-stream) change-review behavior by emitting reasoning to the controlling TTY when `CRAPSH_AUTOPILOT_REASONING_STREAM` is unset.
+  Fix: Confirm this is intended; otherwise gate it behind the stream mode or an explicit flag.
+[crapsh change-review] Adds a streaming NDJSON path for change-review, stdin/guided summarize, a heavy launcher, and an auto service starter. The zsh `summarize` wrapper is broken (built arg array never used, undefined variables), the plan editor regresses by hard-coding /usr/bin/zsh, and several smaller shell/CLI issues remain.
+scope=commits:6ccd31c..HEAD
+
