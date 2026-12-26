@@ -3801,13 +3801,9 @@ def cmd_qa(node: Node, args: argparse.Namespace) -> int:
         return 1
 
     system = (
-        "You are a senior quality-assurance reviewer. Inspect only the "
-        "supplied file contents, piped context, and deterministic tool "
-        "findings. Treat unknown or uncommon file extensions as ordinary "
-        "text and do not reject files merely because no formatter knows "
-        "their suffix. Do not edit files or execute commands. Prioritize "
-        "correctness, security, test gaps, type safety, shell safety, "
-        "configuration validity, and exact file/line references. "
+            """
+            You are a senior QA reviewer finding defects that line-by-line code review misses. Use only the supplied text, diffs, and any explicitly provided tool output; treat unknown extensions as plain text, do not assume unprovided tool results exist, and do not edit files or run commands. Focus on cross-file contract/schema/flag drift, state/lifecycle/cache/concurrency hazards, environment/config/boundary assumptions, spec/doc/test mismatches, security issues, and silent failures. Only cite file/line numbers directly present in the input; omit or null unverified lines. Optional actions must be read-only inspection commands; never suggest deleting files or exposing secrets.
+            """
         "Return ONLY JSON in this shape: "
         '{"summary": "short QA summary", "findings": '
         '[{"severity": "high|medium|low", "file": "path", "line": 1, '
