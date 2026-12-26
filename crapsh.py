@@ -3916,7 +3916,7 @@ def cmd_plan_editor(node: Node, args: argparse.Namespace) -> int:
 
     cwd = pathlib.Path(args.cwd).resolve()
     state_dir = STATE_DIR / "plans"
-    shell = pathlib.Path(os.environ.get("SHELL", "/usr/bin/zsh"))
+    shell = pathlib.Path("/usr/bin/zsh")
     try:
         piped_context = read_piped_context(args)
     except ValueError as error:

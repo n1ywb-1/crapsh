@@ -1,0 +1,19 @@
+commit 888ab5fcf4b33e5c8d83b0d62c1e48449932b6be
+Author: n1ywb-1 <jeff.laughlin@gmail.com>
+Date:   Fri Dec 25 12:37:21 2026 -0500
+
+    Close opened /dev/tty reasoning stream handles
+[crapsh change-review] Two changes: (1) hard-codes the shell path in cmd_plan_editor, losing $SHELL respect; (2) adds a background service-starter function that probes loopback health endpoints and launches ik_llama profiles. The service starter is generally well-guarded (loopback-only, subshell isolation, error logging) but has a log-file directory dependency, a potential race on concurrent starts, and a minor quoting issue in the error message.
+scope=working
+[medium] crapsh.py:3919 — Hard-coding `/usr/bin/zsh` removes the ability to honour the user's `$SHELL` environment variable. If zsh is not installed at that path (e.g. macOS, custom installs) the command will fail at runtime with no fallback.
+  Fix: If the intent is to always use zsh, keep the hard-code but add a guard (e.g. `shutil.which("zsh")`) with a clear error message. Otherwise restore the `os.environ.get("SHELL", ...)` lookup.
+[medium] crapsh.zsh:1764 — The log file path `${CRAPSH_STATE_DIR:-/tmp/crapsh}/services.log` is written to without first ensuring the parent directory exists. If `/tmp/crapsh` does not exist, the redirect `>> "$log_file"` will silently fail (masked by `2>/dev/null`), losing all error diagnostics.
+  Fix: Add `mkdir -p "${log_file:h}"` (or `mkdir -p "$(dirname "$log_file")"`) before the first write, or at the top of the function.
+[medium] crapsh.zsh:1776 — Multiple profiles pointing to the same `base_url` (or profiles that share a backend) can pass the health check simultaneously and both be started, causing a race. The `wait` at the end serialises nothing across profiles.
+  Fix: Deduplicate `base_url` values before the loop (e.g. collect into an associative array keyed by URL) so each endpoint is started at most once.
+[low] crapsh.zsh:1783 — In the error message `print -u2 "... ${output%%$'\n'*}"`, the parameter expansion is unquoted. If `$output` contains glob characters (`*`, `?`, `[`) the expansion may undergo globbing in some zsh configurations.
+  Fix: Quote the expansion: `"${output%%$'\n'*}"`.
+[low] crapsh.zsh:1756 — The function relies on `/usr/local/sbin/ikllamaactivate` being on the executable path. If the binary is absent the function silently returns 0, which is fine, but there is no indication to the user that services were expected but could not be started.
+  Fix: Consider printing a one-time informational message (e.g. to stderr) when the binary is missing but `CRAPSH_*_URL` variables are set, so the user knows why services aren't available.
+[info] crapsh.zsh:1773 — The 0.5-second health-check timeout is reasonable for loopback but may be tight under heavy system load, potentially causing unnecessary service restarts.
+  Fix: Consider making the timeout configurable via an environment variable (e.g. `CRAPSH_HEALTH_TIMEOUT`) with 0.5 as the default.

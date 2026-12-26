@@ -1350,129 +1350,172 @@ triage() {
 }
 
 change-review() {
-  if (( $# > 0 )) && [[ "$1" == "--menu" ]]; then
-    shift
-    if (( $+functions[fzf] )) || (( $+commands[fzf] )); then
-      local git_lines=""
-      git_lines="$(git -C "$PWD" log -30 \
-        --format='%h %ad %s' --date=short 2>/dev/null)"
-      local menu="Working tree (dirty) :: --working"$'\n'"Staged changes :: --staged"$'\n'"Latest commit :: --from HEAD"
-      local line
-      local commit
-      for line in ${(f)git_lines}; do
-        [[ -n "$line" ]] || continue
-        commit="${line%% *}"
-        menu+=$'\n'"$line :: --from $commit"
-      done
-      local selected
-      selected="$(printf '%s\n' "$menu" | fzf \
-        --prompt='change-review> ' \
-        --height=40% \
-        --reverse \
-        --select-1 \
-        --exit-0)"
-      (( $? == 0 )) || return $?
-      if [[ "$selected" == *" :: "* ]]; then
-        local args="${selected#* :: }"
-        change-review $=args
-      fi
-      return 0
-    fi
-    print -u2 "change-review --menu requires fzf"
-    return 1
-  fi
+	local usage="usage: change-review [options] [file|request...]
 
-  local piped_context_file=""
-  local -a stdin_args=()
-  if [[ ! -t 0 ]]; then
-    piped_context_file="${CRAPSH_STATE_DIR}/change-review.stdin.$$.txt"
-    cat > "$piped_context_file"
-    if [[ -s "$piped_context_file" ]]; then
-      stdin_args=(--stdin-file "$piped_context_file")
-    else
-      rm -f -- "$piped_context_file"
-      piped_context_file=""
-    fi
-  fi
+Review tracked git changes (or piped stdin context) with crapsh.
 
-  local scoped_staged=0
-  local scoped_working=0
-  local from_commit=""
-  local request=""
-  local -a file_args=()
-  local -a request_parts=()
-  while (( $# > 0)); do
-    case "$1" in
-      --staged)
-        scoped_staged=1
-        shift
-        ;;
-      --working)
-        scoped_working=1
-        shift
-        ;;
-      --from)
-        (( $# >= 2 )) || {
-          print -u2 "usage: change-review [--from COMMIT] [--staged|--working]"
-          [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
-          return 2
-        }
-        from_commit="$2"
-        shift 2
-        ;;
-      --request)
-        (( $# >= 2 )) || {
-          print -u2 "usage: change-review [--staged|--working] [--request TEXT] [file...]"
-          [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
-          return 2
-        }
-        request="$2"
-        shift 2
-        ;;
-      --file)
-        (( $# >= 2 )) || {
-          print -u2 "usage: change-review [--staged|--working] [--request TEXT] [file...]"
-          [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
-          return 2
-        }
-        file_args+=(--file "$2")
-        shift 2
-        ;;
-      -*)
-        print -u2 "change-review: unknown option: $1"
-        [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
-        return 2
-        ;;
-      *)
-        if [[ -f "$1" || "$1" == */* ]]; then
-          file_args+=(--file "$1")
-        else
-          request_parts+=("$1")
-        fi
-        shift
-        ;;
-    esac
-  done
-  if [[ -z "$request" && ${#request_parts[@]} > 0 ]]; then
-    request="${(j: :)request_parts}"
-  fi
+Options:
+  --staged              Review staged changes
+  --working             Review unstaged working tree changes
+  --from COMMIT         Review changes starting from COMMIT
+  --request TEXT        Review focus/instructions
+  --file PATH           Limit review to PATH (repeatable)
+  --menu                Pick a scope interactively via fzf
+  -h, --help            Show this help message and exit
 
-  local -a scope_args=()
-  (( scoped_staged == 1 )) && scope_args+=(--staged)
-  (( scoped_working == 1 )) && scope_args+=(--working)
-  [[ -z "$from_commit" ]] || scope_args+=(--from "$from_commit")
+Extra arguments after --menu are forwarded to the selected review."
 
-  local review_output="${CRAPSH_STATE_DIR}/change-review.$$.out"
-  _crapsh_run_spinner "$review_output" "crapsh: reviewing changes" \
-    python3 "$CRAPSH_PY" change-review \
-    --cwd "$PWD" \
-    --request "$request" \
-    "${scope_args[@]}" \
-    "${file_args[@]}" \
-    "${stdin_args[@]}"
-  local spinner_rc=$?
-  if (( spinner_rc == 0 )) && [[ -s "$review_output" ]]; then
-    python3 -c '
+	local -a extra_args=()
+	local use_menu=0
+
+	if (( $# > 0 )); then
+		case "$1" in
+			(-h|--help)
+				print -r -- "$usage"
+				return 0
+				;;
+			(--menu)
+				use_menu=1
+				shift
+				extra_args=("$@")
+				;;
+		esac
+	fi
+
+	if (( use_menu == 1 )); then
+		if ! (( $+functions[fzf] )) && ! (( $+commands[fzf] )); then
+			print -u2 "change-review --menu requires fzf"
+			return 1
+		fi
+
+		local git_lines=""
+		git_lines="$(git -C "$PWD" log -30 --format='%h %ad %s' --date=short 2>/dev/null)"
+		local menu="Working tree (dirty) :: --working"$'\n'"Staged changes :: --staged"$'\n'"Latest commit :: --from HEAD"
+		local line commit
+		for line in ${(f)git_lines}; do
+			[[ -n "$line" ]] || continue
+			commit="${line%% *}"
+			menu+=$'\n'"$line :: --from $commit"
+		done
+
+		local selected=""
+		selected="$(printf '%s\n' "$menu" | fzf \
+			--prompt='change-review> ' \
+			--height=40% \
+			--reverse \
+			--select-1 \
+			--exit-0)"
+		local fzf_rc=$?
+		(( fzf_rc == 0 )) || return $fzf_rc
+
+		if [[ "$selected" == *" :: "* ]]; then
+			local -a picked_args=("${(@z)${selected#* :: }}")
+			change-review "${picked_args[@]}" "${extra_args[@]}"
+			return $?
+		fi
+		return 0
+	fi
+
+	local python_bin="${CRAPSH_PYTHON:-python3}"
+	local state_dir="${CRAPSH_STATE_DIR:-${TMPDIR:-/tmp}}"
+	local piped_context_file=""
+	local review_output="${state_dir}/change-review.$$.out"
+	local -a stdin_args=()
+	local -a scope_args=()
+	local -a file_args=()
+	local -a request_parts=()
+	local scoped_staged=0
+	local scoped_working=0
+	local from_commit=""
+	local request=""
+	local spinner_rc=0
+	local format_rc=0
+
+	{
+		if [[ ! -t 0 ]]; then
+			piped_context_file="${state_dir}/change-review.stdin.$$.txt"
+			cat > "$piped_context_file"
+			if [[ -s "$piped_context_file" ]]; then
+				stdin_args=(--stdin-file "$piped_context_file")
+			else
+				rm -f -- "$piped_context_file"
+				piped_context_file=""
+			fi
+		fi
+
+		while (( $# > 0 )); do
+			case "$1" in
+				(-h|--help)
+					print -r -- "$usage"
+					return 0
+					;;
+				(--staged)
+					scoped_staged=1
+					shift
+					;;
+				(--working)
+					scoped_working=1
+					shift
+					;;
+				(--from)
+					(( $# >= 2 )) || {
+						print -u2 "$usage"
+						return 2
+					}
+					from_commit="$2"
+					shift 2
+					;;
+				(--request)
+					(( $# >= 2 )) || {
+						print -u2 "$usage"
+						return 2
+					}
+					request="$2"
+					shift 2
+					;;
+				(--file)
+					(( $# >= 2 )) || {
+						print -u2 "$usage"
+						return 2
+					}
+					file_args+=(--file "$2")
+					shift 2
+					;;
+				(-*)
+					print -u2 "change-review: unknown option: $1"
+					print -u2 "$usage"
+					return 2
+					;;
+				(*)
+					if [[ -f "$1" || ( "$1" == */* && ! "$1" == *" "* ) ]]; then
+						file_args+=(--file "$1")
+					else
+						request_parts+=("$1")
+					fi
+					shift
+					;;
+			esac
+		done
+
+		if [[ -z "$request" && ${#request_parts[@]} > 0 ]]; then
+			request="${(j: :)request_parts}"
+		fi
+
+		(( scoped_staged == 1 )) && scope_args+=(--staged)
+		(( scoped_working == 1 )) && scope_args+=(--working)
+		[[ -z "$from_commit" ]] || scope_args+=(--from "$from_commit")
+
+		_crapsh_run_spinner "$review_output" "crapsh: reviewing changes" \
+			"$python_bin" "$CRAPSH_PY" change-review \
+			--cwd "$PWD" \
+			--request "$request" \
+			"${scope_args[@]}" \
+			"${file_args[@]}" \
+			"${stdin_args[@]}"
+		spinner_rc=$?
+
+		if (( spinner_rc == 0 )) && [[ -s "$review_output" ]]; then
+			"$python_bin" -c '
 import json
 import sys
 
@@ -1480,6 +1523,7 @@ try:
     data = json.load(sys.stdin)
 except (json.JSONDecodeError, UnicodeDecodeError):
     raise SystemExit(2)
+
 print("[crapsh change-review] " + str(data.get("summary", "Review complete")))
 print("scope=" + str(data.get("scope", "(none)")))
 findings = data.get("findings")
@@ -1492,7 +1536,7 @@ for finding in findings:
     file_name = str(finding.get("file", "(piped context)"))
     line = finding.get("line", 0)
     location = file_name
-    if isinstance(line, int) and line > 0:
+    if type(line) is int and line > 0:
         location += ":" + str(line)
     message = str(finding.get("message", "")).strip()
     if message:
@@ -1501,14 +1545,18 @@ for finding in findings:
     if fix:
         print("  Fix: " + fix)
 ' < "$review_output"
-    local format_rc=$?
-    if (( format_rc != 0)); then
-      print -u2 "[crapsh] Invalid change-review response"
-    fi
-  fi
-  rm -f -- "$review_output"
-  [[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
-  return $spinner_rc
+			format_rc=$?
+			if (( format_rc != 0 )); then
+				print -u2 "[crapsh] Invalid change-review response"
+				return $format_rc
+			fi
+		fi
+
+		return $spinner_rc
+	} always {
+		rm -f -- "$review_output"
+		[[ -z "$piped_context_file" ]] || rm -f -- "$piped_context_file"
+	}
 }
 
 qa() {
@@ -1753,7 +1801,42 @@ _crapsh_complete_widget() {
   zle redisplay
 }
 
-# Warm the configured chat model once for this launcher startup.
+# Start local ik_llama services for the configured loopback endpoints.
+_crapsh_start_services() {
+  [[ -o interactive && -x /usr/local/sbin/ikllamaactivate ]] || return 0
+  local -A _profiles
+  _profiles=(
+    "${CRAPSH_MODEL:-qwen4-swift-iq4-xs}" "${CRAPSH_URL:-http://127.0.0.1:8080}"
+    "${CRAPSH_SUMMARIZE_MODEL:-aion-instruct-2.3b}" "${CRAPSH_SUMMARIZE_URL:-http://127.0.0.1:8082}"
+    "${CRAPSH_SYSTEM1_MODEL:-kev08-q8}" "${CRAPSH_SYSTEM1_URL:-http://127.0.0.1:8083}"
+  )
+  local log_file="${CRAPSH_STATE_DIR:-/tmp/crapsh}/services.log"
+  (
+    local profile url base_url
+    for profile url in "${(@kv)_profiles}"; do
+      [[ -n "$profile" && -n "$url" ]] || continue
+      base_url="${url%/}"
+      base_url="${base_url%/v1}"
+      case "$base_url" in
+        http://127.0.0.1:*|http://localhost:*|http://\[::1\]:*) ;;
+        *) continue ;;
+      esac
+      if ! curl -fsS --max-time 0.5 "${base_url}/health" >/dev/null 2>&1; then
+        (
+          local output=""
+          if ! output="$(/usr/local/sbin/ikllamaactivate --start --profile "$profile" --execute 2>&1)"; then
+            {
+              printf '[%s] %s (%s): %s\n' "$(date -Is 2>/dev/null || date)" "$profile" "$base_url" "$output"
+            } >> "$log_file" 2>/dev/null
+            print -u2 "[crapsh] Failed to start service '$profile' (${base_url}): ${output%%$'\n'*}"
+          fi
+        ) &
+      fi
+    done
+    wait
+  ) &!
+}
+
 _crapsh_warm_model() {
   case "${CRAPSH_WARM_ON_START:-1}" in
     1|true|yes|on) ;;
@@ -1761,6 +1844,7 @@ _crapsh_warm_model() {
   esac
   (( _CRAPSH_WARM_STARTED == 0 )) || return 0
   _CRAPSH_WARM_STARTED=1
+  _crapsh_start_services
   (
     python3 "$CRAPSH_PY" warm \
       --timeout "$CRAPSH_WARM_TIMEOUT" \
