@@ -1376,15 +1376,20 @@ def cmd_complete(node: Node, args: argparse.Namespace) -> int:
 
 def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
     ensure_state_dir()
-    log_path = pathlib.Path(args.log_file)
-    if not log_path.exists():
-        print(f"Log file not found: {log_path}", file=sys.stderr)
-        return 1
 
-    lines = log_path.read_text(
-        encoding="utf-8",
-        errors="replace",
-    ).splitlines()
+    if args.log_file:
+        log_path = pathlib.Path(args.log_file)
+        if not log_path.exists():
+            print(f"Log file not found: {log_path}", file=sys.stderr)
+            return 1
+        lines = log_path.read_text(
+            encoding="utf-8",
+            errors="replace",
+        ).splitlines()
+    else:
+        log_path = None
+        lines = sys.stdin.read().splitlines()
+
     raw_text = "\n".join(lines)
     exit_code = getattr(args, "exit_code", None)
     if exit_code is not None:
@@ -1398,7 +1403,9 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
         str(exit_code) if exit_code is not None else "unknown"
     )
 
-    if len(lines) <= args.threshold:
+    guide = str(getattr(args, "guide", "")).strip()
+
+    if len(lines) <= args.threshold and not guide:
         status = deterministic_summary_status(exit_code)
         if summary_needs_outcome_classification(
             exit_code,
@@ -1412,7 +1419,7 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
                     raw_evidence=raw_text,
                     exit_code=exit_code,
                     cmd=cmd,
-                    cwd=cwd or str(log_path.parent),
+                    cwd=cwd or ".",
                 )
             except (RuntimeError, ValueError):
                 status = "unclear"
@@ -1422,7 +1429,7 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
             source="crapsh",
             feature="summarize",
             kind="outcome",
-            workspace=cwd or str(log_path.parent),
+            workspace=cwd or ".",
             summary=(
                 f"Command output summarized as {status}; "
                 f"exit_code={exit_label}; lines={len(lines)}"
@@ -1440,14 +1447,16 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
         print(digest)
         return 0
 
+
     system = (
-        "Summarize this build/test log. Produce a crisp 5-10 line "
-        "engineering digest. State pass/fail evidence, top errors with "
-        "file:line if present, and nothing else."
+        "Summarize the following content. Produce a crisp 5-10 line "
+        "digest. State key findings, evidence, and important details. "
+        "Follow any user guidance provided."
     )
-    prompt = bound_summary_prompt(
-        "\n".join(lines[-5000:])
-    )
+    content_to_summarize = "\n".join(lines[-5000:])
+    if guide:
+        content_to_summarize = f"{guide}\n\n---\n\n{content_to_summarize}"
+    prompt = bound_summary_prompt(content_to_summarize)
     try:
         digest, node_name = generate_local(
             node,
@@ -1456,9 +1465,9 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
             json_mode=False,
             task="log_summary",
             routing_context={
-                "cwd": cwd or str(log_path.parent),
+                "cwd": cwd or ".",
                 "line_count": len(lines),
-                "log_file": str(log_path),
+                "log_file": str(log_path) if log_path else "stdin",
                 "cmd": cmd,
                 "exit_code": exit_code,
             },
@@ -1482,15 +1491,16 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
                 raw_evidence=raw_text,
                 exit_code=exit_code,
                 cmd=cmd,
-                cwd=cwd or str(log_path.parent),
+                cwd=cwd or ".",
             )
         except (RuntimeError, ValueError):
             status = "unclear"
 
+    raw_label = str(log_path) if log_path else "stdin"
     header = (
         f"[crapsh firewall: {len(lines)} lines -> "
         f"status={status} exit_code={exit_label} digest via "
-        f"{node_name} | raw: {log_path}]"
+        f"{node_name} | raw: {raw_label}]"
     )
     output = f"{header}\n{digest}"
     LAST_DIGEST.write_text(output, encoding="utf-8")
@@ -1498,7 +1508,7 @@ def cmd_summarize(node: Node, args: argparse.Namespace) -> int:
         source="crapsh",
         feature="summarize",
         kind="outcome",
-        workspace=cwd or str(log_path.parent),
+        workspace=cwd or ".",
         summary=(
             f"Command output summarized as {status}; "
             f"exit_code={exit_label}; lines={len(lines)}"
@@ -4605,7 +4615,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--buffer", required=True)
 
     p_sum = sub.add_parser("summarize")
-    p_sum.add_argument("--log-file", required=True)
+    p_sum.add_argument("--log-file", default=None, help="Path to log file; if omitted, reads stdin")
     p_sum.add_argument("--threshold", type=int, default=100)
     p_sum.add_argument("--exit-code", type=int)
     p_sum.add_argument("--cmd", default="")
@@ -4613,6 +4623,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum.add_argument("--git-status", default="")
     p_sum.add_argument("--history", default="")
     p_sum.add_argument("--output-tail", default="")
+    p_sum.add_argument("--guide", default="", help="User guidance to steer the summary")
 
     p_context = sub.add_parser("context")
     p_context.add_argument("--timeout", type=float, default=0.3)

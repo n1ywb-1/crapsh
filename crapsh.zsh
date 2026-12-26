@@ -368,25 +368,26 @@ _crapsh_precmd() {
 }
 
 # Summarize
+# Summarize anything: piped input or command output, optionally guided by prose.
+# Usage:
+#   summarize "focus on errors" < big.log
+#   cat big.log | summarize "only security issues"
+#   ls -la | summarize "just the total"
 summarize() {
-  local log_file="${CRAPSH_STATE_DIR}/last.log"
-  "$@" > >(tee "$log_file") 2>&1
-  local rc=$?
-  if (( rc == 130 || rc == 143 )); then
-    return $rc
+  if [[ -t 0 ]]; then
+    print -u2 'summarize: nothing on stdin; usage: <cmd> | summarize [guidance...]'
+    return 1
   fi
-    local git_st=""
-    git_st="$(git status -s 2>/dev/null | head -n 10)"
-    local history_text=""
-    history_text="$(fc -ln -10 2>/dev/null)"
-    python3 "$CRAPSH_PY" summarize \
-      --log-file "$log_file" \
-      --exit-code "$rc" \
-      --cmd "$*" \
-      --cwd "$PWD" \
-      --git-status "$git_st" \
-      --history "$history_text" \
-  return $rc
+
+  local -a args=(--cwd "$PWD")
+  if (( $# > 0 )); then
+    args+=(--guide "$*")
+  fi
+
+  python3 "$CRAPSH_PY" summarize \
+    --log-file "$log_file" \
+    --git-status "$git_st" \
+    --history "$history_text" 
 }
 
 # Context firewall wrapper: sf make -j8
