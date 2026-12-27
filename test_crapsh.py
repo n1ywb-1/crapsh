@@ -781,6 +781,120 @@ class TestCrapshUnit(unittest.TestCase):
             "http://127.0.0.1:8082",
         )
 
+    def test_load_config_google_api_mode_defaults(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CRAPSH_API_MODE": "google",
+            },
+            clear=True,
+        ):
+            endpoint = crapsh.load_config()
+        self.assertEqual(endpoint.api_mode, "google")
+        self.assertEqual(endpoint.url, "https://generativelanguage.googleapis.com/v1beta/openai")
+        self.assertEqual(endpoint.model, "gemini-flash-lite-latest")
+        self.assertEqual(endpoint.api_key, "")
+
+    def test_load_config_gemini_api_key_from_env(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CRAPSH_API_MODE": "google",
+                "GEMINI_API_KEY": "test-gemini-key-123",
+            },
+            clear=True,
+        ):
+            endpoint = crapsh.load_config()
+        self.assertEqual(endpoint.api_key, "test-gemini-key-123")
+
+    def test_load_config_crapsh_api_key_overrides_gemini_key(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CRAPSH_API_MODE": "google",
+                "GEMINI_API_KEY": "gemini-key-xyz",
+                "CRAPSH_API_KEY": "crapsh-key-abc",
+            },
+            clear=True,
+        ):
+            endpoint = crapsh.load_config()
+        self.assertEqual(endpoint.api_key, "crapsh-key-abc")
+
+    def test_load_config_google_model_override(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CRAPSH_API_MODE": "google",
+                "CRAPSH_MODEL": "custom-gemini-model",
+            },
+            clear=True,
+        ):
+            endpoint = crapsh.load_config()
+        self.assertEqual(endpoint.model, "custom-gemini-model")
+
+    def test_call_local_google_mode_request(self) -> None:
+        node = crapsh.Node(
+            "lemur",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-flash-lite-latest",
+            5.0,
+            "google",
+            api_key="test-gemini-key",
+        )
+        response_payload = json.dumps({
+            "choices": [{
+                "message": {
+                    "content": "  hello from gemini api  "
+                }
+            }]
+        }).encode("utf-8")
+
+        mock_response = io.BytesIO(response_payload)
+        mock_response.headers = {}
+
+        with mock.patch("crapsh.urllib.request.urlopen", return_value=mock_response) as mock_urlopen:
+            result = crapsh.call_local(
+                node,
+                "test prompt",
+                "test system",
+                json_mode=False,
+                task="test_task",
+            )
+        self.assertEqual(result, "hello from gemini api")
+        self.assertEqual(mock_urlopen.call_count, 1)
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.full_url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        self.assertEqual(req.get_header("Authorization"), "Bearer test-gemini-key")
+        body = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(body["model"], "gemini-flash-lite-latest")
+        self.assertEqual(body["messages"], [
+            {"role": "system", "content": "test system"},
+            {"role": "user", "content": "test prompt"},
+        ])
+
+    def test_call_local_google_mode_validation_errors(self) -> None:
+        node = crapsh.Node(
+            "lemur",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-flash-lite-latest",
+            5.0,
+            "google",
+        )
+        # No choices
+        with mock.patch("crapsh.urllib.request.urlopen", return_value=io.BytesIO(b'{"choices": []}')):
+            with self.assertRaises(ValueError):
+                crapsh.call_local(node, "prompt", "system", task="test")
+
+        # No message
+        with mock.patch("crapsh.urllib.request.urlopen", return_value=io.BytesIO(b'{"choices": [{"message": null}]}')):
+            with self.assertRaises(ValueError):
+                crapsh.call_local(node, "prompt", "system", task="test")
+
+        # Non-text content
+        with mock.patch("crapsh.urllib.request.urlopen", return_value=io.BytesIO(b'{"choices": [{"message": {"content": 123}}]}')):
+            with self.assertRaises(ValueError):
+                crapsh.call_local(node, "prompt", "system", task="test")
+
     def test_sigint_can_stop_inherited_ignored_inference_client(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parent
         crapsh_file = repo_root / "crapsh.py"
@@ -3227,6 +3341,39 @@ class TestCrapshUnit(unittest.TestCase):
                 "--dry-run",
             ],
         )
+
+    def test_google_launcher_prepends_google_profile(self) -> None:
+        import start_crapsh_google
+        with mock.patch(
+            "start_crapsh_google.start_crapsh.main",
+            return_value=17,
+        ) as launch:
+            rc = start_crapsh_google.main(["--dry-run"])
+        self.assertEqual(rc, 17)
+        arguments = launch.call_args.args[0]
+        self.assertEqual(
+            arguments,
+            [
+                "--config",
+                str(
+                    pathlib.Path(start_crapsh_google.__file__)
+                    .with_name("profiles")
+                    / "google.ini"
+                ),
+                "--dry-run",
+            ],
+        )
+
+    def test_launcher_accepts_google_api_mode(self) -> None:
+        import start_crapsh
+        profile = pathlib.Path(__file__).resolve().parent / "profiles" / "google.ini"
+        settings = start_crapsh.load_settings(
+            start_crapsh.parse_arguments(["--config", str(profile)]),
+            {},
+        )
+        self.assertEqual(settings.api_mode, "google")
+        self.assertEqual(settings.url, "https://generativelanguage.googleapis.com/v1beta/openai")
+        self.assertEqual(settings.model, "gemini-flash-lite-latest")
 
     def test_interactive_mode_has_no_runtime_switch(self) -> None:
         env = start_crapsh.build_environment({})

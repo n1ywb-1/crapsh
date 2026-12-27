@@ -69,6 +69,7 @@ class Node:
     menu_max_tokens: int = MENU_DEFAULT_MAX_TOKENS
     autopilot_reasoning: bool = True
     autopilot_max_tokens: int = AUTOPILOT_DEFAULT_MAX_TOKENS
+    api_key: str = dataclasses.field(default="", repr=False)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -234,6 +235,13 @@ def cmd_models(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def _auth_headers(api_key: str) -> dict[str, str]:
+    """Return an Authorization: Bearer header when an API key is set."""
+    if not api_key:
+        return {}
+    return {"Authorization": f"Bearer {api_key}"}
+
+
 def load_config() -> Node:
     """Load the local Lemur endpoints and feature-model overrides."""
     feature_models = {
@@ -299,20 +307,41 @@ def load_config() -> Node:
         )
     general_api = os.environ.get("CRAPSH_API_MODE", "openai").strip().lower()
     api_mode = os.environ.get("CRAPSH_API_MODE", general_api).strip().lower()
-    if api_mode not in {"openai", "ollama", "auto"}:
+    if api_mode not in {"openai", "ollama", "auto", "google"}:
         api_mode = "openai"
+
+    default_url = "http://127.0.0.1:8080"
+    default_model = "qwen4-swift-iq4-xs"
+    api_key = os.environ.get("CRAPSH_API_KEY", "").strip()
+    if api_mode == "google":
+        default_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+        default_model = os.environ.get("CRAPSH_MODEL", "").strip() or "gemini-flash-lite-latest"
+        if not api_key:
+            api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    else:
+        default_model = os.environ.get("CRAPSH_MODEL", default_model).strip()
+
     summarize_model = feature_models["log_summary"]
     summarize_url = os.environ.get(
         "CRAPSH_SUMMARIZE_URL",
         "",
     ).strip().rstrip("/")
     feature_urls = {}
-    if summarize_model and summarize_url:
+    if summarize_model and summarize_url and (api_mode != "google" or summarize_url not in {"http://127.0.0.1:8082", "http://localhost:8082"}):
         feature_urls["log_summary"] = summarize_url
+
+    system1_default = default_url if api_mode == "google" else "http://127.0.0.1:8083"
+    system1_url = os.environ.get(
+        "CRAPSH_SYSTEM1_URL",
+        system1_default,
+    ).rstrip("/")
+    if api_mode == "google" and system1_url in {"http://127.0.0.1:8083", "http://localhost:8083"}:
+        system1_url = default_url
+
     return Node(
         name="lemur",
-        url=os.environ.get("CRAPSH_URL", "http://127.0.0.1:8080").rstrip("/"),
-        model=os.environ.get("CRAPSH_MODEL", "qwen4-swift-iq4-xs").strip(),
+        url=os.environ.get("CRAPSH_URL", default_url).rstrip("/"),
+        model=default_model,
         timeout=float(os.environ.get("CRAPSH_TIMEOUT", "300.0")),
         api_mode=api_mode,
         feature_models={
@@ -320,10 +349,7 @@ def load_config() -> Node:
             for feature, model in feature_models.items()
             if model
         },
-        system1_url=os.environ.get(
-            "CRAPSH_SYSTEM1_URL",
-            "http://127.0.0.1:8083",
-        ).rstrip("/"),
+        system1_url=system1_url,
         system1_model=os.environ.get(
             "CRAPSH_SYSTEM1_MODEL",
             "",
@@ -337,6 +363,7 @@ def load_config() -> Node:
             "on",
         },
         autopilot_max_tokens=autopilot_max_tokens,
+        api_key=api_key,
     )
 
 
@@ -587,6 +614,7 @@ def call_ollama_api(
             "X-Crapsh-Preferred-Target": node.name,
             "X-Crapsh-Preferred-Model": model,
             "X-Crapsh-Local-Only": "true",
+            **_auth_headers(node.api_key),
         },
         method="POST",
     )
@@ -763,6 +791,7 @@ def call_openai(
             "X-Crapsh-Preferred-Target": node.name,
             "X-Crapsh-Preferred-Model": model,
             "X-Crapsh-Local-Only": "true",
+            **_auth_headers(node.api_key),
         },
         method="POST",
     )
@@ -923,6 +952,41 @@ def call_local(
 ) -> str:
     """Call the configured local API only."""
     api_mode = node.api_mode.strip().lower()
+    if api_mode == "google":
+        headers = {
+            "Content-Type": "application/json",
+            **_auth_headers(node.api_key),
+        }
+        base_url = url_for_feature(node, task)
+        endpoint = (
+            f"{base_url}/chat/completions"
+            if base_url.endswith("/v1") or "/openai" in base_url
+            else f"{base_url}/v1/chat/completions"
+        )
+        payload: dict[str, typing.Any] = {
+            "model": model_for_feature(node, task),
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(endpoint, data=data, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=node.timeout) as response:
+            body = json.loads(response.read().decode("utf-8"))
+        choices = body.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise ValueError("Google API response has no choices")
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            raise ValueError("Google API choice has no message")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise ValueError("Google API message content is not text")
+        return content.strip()
+
     if api_mode == "ollama":
         return call_ollama_api(
             node,
@@ -2820,6 +2884,7 @@ def call_maybe(node: Node, payload: dict[str, typing.Any]) -> float:
             "Accept": "application/json",
             "X-Crapsh-Feature": "maybe",
             "X-Crapsh-Local-Only": "true",
+            **_auth_headers(node.api_key),
         },
         method="POST",
     )
@@ -3066,6 +3131,7 @@ def call_risk(node: Node, payload: dict[str, typing.Any]) -> tuple[
             "Accept": "application/json",
             "X-Crapsh-Feature": "risk",
             "X-Crapsh-Local-Only": "true",
+            **_auth_headers(node.api_key),
         },
         method="POST",
     )
@@ -3333,6 +3399,7 @@ def call_triage(
             "Accept": "application/json",
             "X-Crapsh-Feature": "triage",
             "X-Crapsh-Local-Only": "true",
+            **_auth_headers(node.api_key),
         },
         method="POST",
     )

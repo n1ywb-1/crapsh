@@ -204,6 +204,8 @@ def _effective(
         "gen_model",
         "review_model",
         "system1_model",
+        "summarize_url",
+        "system1_url",
     }
     if key in optional_empty:
         return value
@@ -551,7 +553,7 @@ def load_settings(
 
     if timeout <= 0:
         raise LauncherError("timeouts must be positive")
-    if api_mode not in {"ollama", "openai", "auto"}:
+    if api_mode not in {"ollama", "openai", "auto", "google"}:
         raise LauncherError(f"invalid CRAPSH_API_MODE: {api_mode}")
     if not url or not model:
         raise LauncherError("Local URL and model must not be empty")
