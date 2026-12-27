@@ -3715,6 +3715,16 @@ class TestCrapshUnit(unittest.TestCase):
             )
             self.assertNotIn('{"node": "none"', proc.stderr)
 
+    def test_zsh_plan_parser_python_syntax(self) -> None:
+        cmd = 'import json,sys; d=json.loads(\'{"actions": [{"label": "test action", "cmd": "echo hello"}]}\'); [print("%d. %s :: %s" % (i, a.get("label", "action"), a.get("cmd", ""))) for i,a in enumerate(d.get("actions",[]),1)]'
+        proc = subprocess.run(
+            ["python3", "-c", cmd],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("1. test action :: echo hello", proc.stdout)
+
     def test_zsh_ask_alias_presents_choices_without_executing(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
         with tempfile.TemporaryDirectory() as tmp:
@@ -4603,6 +4613,29 @@ class TestCrapshUnit(unittest.TestCase):
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("PREVIOUS=printf test", proc.stdout)
+
+    def test_zsh_preexec_sets_last_cmd_when_tty(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        with tempfile.TemporaryDirectory() as tmp:
+            code = (
+                f'source "{zsh_file}"\n'
+                f'export CRAPSH_STATE_DIR="{tmp}"\n'
+                '_crapsh_preexec "false"\n'
+                'printf "LAST_CMD=%s\\n" "$_CRAPSH_LAST_CMD"\n'
+            )
+            master, slave = pty.openpty()
+            proc = subprocess.Popen(
+                ["zsh", "-f", "-c", code],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                start_new_session=True,
+            )
+            os.close(slave)
+            output = os.read(master, 2048).decode("utf-8", errors="replace")
+            os.close(master)
+            proc.wait(timeout=5)
+        self.assertIn("LAST_CMD=false", output)
 
     def test_blank_preexec_does_not_trigger_or_clear_context(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

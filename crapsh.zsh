@@ -95,13 +95,13 @@ _crapsh_should_capture() {
 _crapsh_preexec() {
   local command_text="${1:-}"
   [[ -n "${command_text//[[:space:]]/}" ]] || return 0
+  _CRAPSH_LAST_CMD="$1"
   if [[ -t 0 && -t 1 && -t 2 ]]; then
     _CRAPSH_OUTPUT_FILE=""
     _CRAPSH_STDERR_FILE=""
     return 0
   fi
   _crapsh_should_capture "$command_text" || return 0
-  _CRAPSH_LAST_CMD="$1"
   _CRAPSH_STDERR_FILE=""
   _CRAPSH_OUTPUT_FILE=""
   _crapsh_idle_cancel
@@ -173,8 +173,15 @@ _crapsh_plan_after_command() {
   _crapsh_spinner_stop
 
   [[ -n "$plan_json" ]] || return 0
-  print -P "%F{cyan}[crapsh plan]%f"
-  printf "%s" "$plan_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(f"{i}. {a.get(\"label\",\"action\")} :: {a.get(\"cmd\",\"\")}") for i,a in enumerate(d.get("actions",[]),1)]'
+  if [[ -t 0 && -t 1 ]]; then
+    _crapsh_choose_plan_action "$plan_json"
+    if [[ -n "${REPLY:-}" ]]; then
+      print -z "$REPLY"
+    fi
+  else
+    print -P "%F{cyan}[crapsh plan]%f"
+    printf "%s" "$plan_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print("%d. %s :: %s" % (i, a.get("label", "action"), a.get("cmd", ""))) for i,a in enumerate(d.get("actions",[]),1)]'
+  fi
 }
 
 _crapsh_idle_cancel() {
