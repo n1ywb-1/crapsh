@@ -769,7 +769,7 @@ class TestCrapshUnit(unittest.TestCase):
                 "CRAPSH_SUMMARIZE_MODEL": "aion-instruct-2.3b",
                 "CRAPSH_SUMMARIZE_URL": "http://127.0.0.1:8082",
             },
-            clear=False,
+            clear=True,
         ):
             endpoint = crapsh.load_config()
         self.assertEqual(
