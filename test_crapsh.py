@@ -2041,6 +2041,20 @@ class TestCrapshUnit(unittest.TestCase):
             crapsh.strip_generated_code(raw),
             "def add(a, b):\n    return a + b",
         )
+    def test_gen_strips_code_fences_robustly(self) -> None:
+        raw = "```\nx = 1\n```"
+        self.assertEqual(crapsh.strip_generated_code(raw), "x = 1")
+        raw2 = "\n  ```python\n  x = 2\n  ```  \n"
+        self.assertEqual(crapsh.strip_generated_code(raw2), "x = 2")
+
+    def test_main_accepts_dash_c_flag(self) -> None:
+        with mock.patch("crapsh.cmd_gen", return_value=0) as mock_gen:
+            rc = crapsh.main(["-c", "hello world"])
+        self.assertEqual(rc, 0)
+        mock_gen.assert_called_once()
+        args = mock_gen.call_args[0][1]
+        self.assertEqual(args.prompt, "hello world")
+        self.assertEqual(args.subcmd, "gen")
 
     def test_qa_file_context_is_bounded_and_resolves_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

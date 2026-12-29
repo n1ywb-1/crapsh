@@ -2784,9 +2784,14 @@ def cmd_ask(node: Node, args: argparse.Namespace) -> int:
 
 def strip_generated_code(raw: str) -> str:
     """Remove one outer Markdown code fence from generated source."""
+    if not raw:
+        return ""
     text = raw.strip()
+    match = re.search(r"^```[a-zA-Z]*\s*\n(.*?)\n\s*```$", text, flags=re.DOTALL)
+    if match:
+        return match.group(1).strip()
     fenced = re.findall(
-        r"```[^\n]*\n(.*?)```",
+        r"```[a-zA-Z]*\s*\n(.*?)```",
         text,
         flags=re.DOTALL,
     )
@@ -4669,7 +4674,8 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crapsh.py")
-    sub = parser.add_subparsers(dest="subcmd", required=True)
+    parser.add_argument("-c", "--command", help="Generate code or answer from prompt non-interactively")
+    sub = parser.add_subparsers(dest="subcmd", required=False)
 
     p_fix = sub.add_parser("fix")
     p_fix.add_argument("--cmd", required=True)
@@ -4874,7 +4880,28 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run one crapsh command with cancellation-safe SIGINT handling."""
     signal.signal(signal.SIGINT, signal.default_int_handler)
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command:
+        args.subcmd = "gen"
+        args.prompt = args.command
+        if not hasattr(args, "cwd") or not args.cwd:
+            args.cwd = "."
+        if not hasattr(args, "conversation_file"):
+            args.conversation_file = None
+        if not hasattr(args, "last_cmd"):
+            args.last_cmd = ""
+        if not hasattr(args, "exit_code"):
+            args.exit_code = 0
+        if not hasattr(args, "git_status"):
+            args.git_status = ""
+        if not hasattr(args, "history"):
+            args.history = ""
+        if not hasattr(args, "output_tail"):
+            args.output_tail = ""
+    if not args.subcmd:
+        parser.print_help()
+        return 1
     if args.subcmd == "memory":
         import memory
 
