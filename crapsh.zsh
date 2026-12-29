@@ -576,7 +576,7 @@ _crapsh_autopilot_capture() {
     --tag outcome \
     --outcome "$run_outcome" \
     --session-id "${CRAPSH_MEMORY_SESSION_ID:-process}" \
-    --model "${CRAPSH_MODEL:-qwen4-swift-iq4-xs}" \
+    --model "${CRAPSH_MODEL:-qwen4-ud-q4-ks}" \
     >/dev/null || print -u2 \
       "[crapsh memory] Could not capture autopilot outcome"
 }
@@ -1739,7 +1739,7 @@ plan() {
 }
 
 ikllama-start() {
-  local profile="${1:-qwen4-swift-iq4-xs}"
+  local profile="${1:-qwen4-ud-q4-ks}"
   /usr/local/sbin/ikllamaactivate \
     --start \
     --profile "$profile" \
@@ -1753,6 +1753,7 @@ ikllama-stop() {
 ikllama-status() {
   systemctl status --no-pager \
     ikllama@aion-instruct-2.3b.service \
+    ikllama@qwen4-ud-q4-ks.service \
     ikllama@qwen4-swift-iq4-xs.service \
     ikllama@qwen35-9b-q4km.service \
     ikllama@qwen35-4b-q4km.service \
@@ -1877,7 +1878,7 @@ _crapsh_start_services() {
   [[ -o interactive && -x /usr/local/sbin/ikllamaactivate ]] || return 0
   local -A _profiles
   _profiles=(
-    "${CRAPSH_MODEL:-qwen4-swift-iq4-xs}" "${CRAPSH_URL:-http://127.0.0.1:8080}"
+    "${CRAPSH_MODEL:-qwen4-ud-q4-ks}" "${CRAPSH_URL:-http://127.0.0.1:8080}"
     "${CRAPSH_SUMMARIZE_MODEL:-aion-instruct-2.3b}" "${CRAPSH_SUMMARIZE_URL:-http://127.0.0.1:8082}"
     "${CRAPSH_SYSTEM1_MODEL:-kev08-q8}" "${CRAPSH_SYSTEM1_URL:-http://127.0.0.1:8083}"
   )

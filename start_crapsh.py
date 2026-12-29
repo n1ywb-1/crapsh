@@ -24,7 +24,7 @@ BUILT_IN = {
     "py": str(ROOT / "crapsh.py"),
     "state_dir": "/tmp/crapsh",
     "url": "http://127.0.0.1:8080",
-    "model": "qwen4-swift-iq4-xs",
+    "model": "qwen4-ud-q4-ks",
     "timeout": "300",
     "api_mode": "openai",
     "completion_model": "",
