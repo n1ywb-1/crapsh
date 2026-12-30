@@ -2048,40 +2048,27 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(crapsh.strip_generated_code(raw2), "x = 2")
 
     def test_main_accepts_dash_c_flag(self) -> None:
-        with mock.patch("crapsh.cmd_gen", return_value=0) as mock_gen:
-            rc = crapsh.main(["-c", "hello world"])
+        with mock.patch("start_crapsh.main", return_value=0) as mock_start:
+            rc = crapsh.main(["-c", "echo hi"])
         self.assertEqual(rc, 0)
-        mock_gen.assert_called_once()
-        args = mock_gen.call_args[0][1]
-        self.assertEqual(args.prompt, "hello world")
-        self.assertEqual(args.subcmd, "gen")
+        mock_start.assert_called_once_with(["-c", "echo hi"])
 
-    def test_dash_c_flag_reaches_mock_inference_server(self) -> None:
-        """The -c flag must drive a real generation call, not stub cmd_gen."""
-        server, url = start_mock_server()
-        try:
-            with mock.patch.dict(
-                os.environ,
-                {
-                    "CRAPSH_URL": url,
-                    "CRAPSH_MODEL": "qwen4-swift-iq4-xs",
-                    "CRAPSH_API_MODE": "openai",
-                    "CRAPSH_TIMEOUT": "5",
-                },
-                clear=True,
-            ):
-                buf = io.StringIO()
-                with redirect_stdout(buf):
-                    rc = crapsh.main(["-c", "implement the add function"])
-        finally:
-            server.shutdown()
-            server.server_close()
-        self.assertEqual(rc, 0, buf.getvalue())
-        self.assertIn("def add(a, b):", buf.getvalue())
-        self.assertEqual(
-            MockOllamaHandler.last_payload["routing_hints"]["feature"],
-            "code_generation",
+    def test_launcher_dash_c_runs_command_without_warm(self) -> None:
+        completed: subprocess.CompletedProcess[list[str]] = (
+            subprocess.CompletedProcess([], 0)
         )
+        with mock.patch(
+            "start_crapsh.subprocess.run",
+            return_value=completed,
+        ) as run:
+            rc = start_crapsh.main(["-c", "echo hi"])
+        self.assertEqual(rc, 0)
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(command[1:], ["-c", "echo hi"])
+        self.assertNotIn("-i", command)
+        self.assertEqual(env["CRAPSH_WARM_ON_START"], "0")
 
     def test_qa_file_context_is_bounded_and_resolves_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3573,6 +3560,44 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("_crapsh_tui_widget", proc.stdout)
         self.assertIn("_crapsh_complete_widget", proc.stdout)
+
+    def test_zsh_precmd_updates_previous_context_before_plan(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        source_text = zsh_file.read_text(encoding="utf-8")
+        precmd_start = source_text.index("_crapsh_precmd() {")
+        precmd_end = source_text.index("\n# Summarize", precmd_start)
+        precmd_body = source_text[precmd_start:precmd_end]
+        self.assertLess(
+            precmd_body.index("_CRAPSH_PREVIOUS_CMD=$_CRAPSH_LAST_CMD"),
+            precmd_body.index("_crapsh_plan_after_command"),
+        )
+        self.assertLess(
+            precmd_body.index("_CRAPSH_PREVIOUS_EXIT=$_CRAPSH_LAST_EXIT"),
+            precmd_body.index("_crapsh_plan_after_command"),
+        )
+        self.assertLess(
+            precmd_body.index("_CRAPSH_PREVIOUS_OUTPUT_FILE=$_CRAPSH_OUTPUT_FILE"),
+            precmd_body.index("_crapsh_plan_after_command"),
+        )
+
+    def test_zsh_choose_plan_action_prepends_last_fix_and_deduplicates(self) -> None:
+        zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")
+        code = (
+            f'source "{zsh_file}"\n'
+            'fzf() { head -n 1; }\n'
+            '_CRAPSH_LAST_FIX_CMD="git status"\n'
+            '_CRAPSH_LAST_FIX_REASON="typo in subcommand"\n'
+            '_crapsh_choose_plan_action '\
+            '\'{"actions":[{"label":"Retry","cmd":"git status"},{"label":"Diff","cmd":"git diff"}]}\'\n'
+            'echo "REPLY=[$REPLY]"\n'
+        )
+        proc = subprocess.run(
+            ["zsh", "-f", "-c", code],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "REPLY=[git status]", proc.stderr)
 
     def test_zsh_background_spinner_is_quiet_and_waits(self) -> None:
         zsh_file = pathlib.Path(__file__).with_name("crapsh.zsh")

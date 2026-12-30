@@ -4674,7 +4674,11 @@ def cmd_autopilot_next(node: Node, args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crapsh.py")
-    parser.add_argument("-c", "--command", help="Generate code or answer from prompt non-interactively")
+    parser.add_argument(
+        "-c",
+        "--command",
+        help="Run one shell command in the crapsh environment and exit",
+    )
     sub = parser.add_subparsers(dest="subcmd", required=False)
 
     p_fix = sub.add_parser("fix")
@@ -4882,23 +4886,10 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, signal.default_int_handler)
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command:
-        args.subcmd = "gen"
-        args.prompt = args.command
-        if not hasattr(args, "cwd") or not args.cwd:
-            args.cwd = "."
-        if not hasattr(args, "conversation_file"):
-            args.conversation_file = None
-        if not hasattr(args, "last_cmd"):
-            args.last_cmd = ""
-        if not hasattr(args, "exit_code"):
-            args.exit_code = 0
-        if not hasattr(args, "git_status"):
-            args.git_status = ""
-        if not hasattr(args, "history"):
-            args.history = ""
-        if not hasattr(args, "output_tail"):
-            args.output_tail = ""
+    if args.command is not None:
+        import start_crapsh
+
+        return start_crapsh.main(["-c", args.command])
     if not args.subcmd:
         parser.print_help()
         return 1

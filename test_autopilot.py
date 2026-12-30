@@ -292,7 +292,7 @@ class TestAutopilotPolicy(unittest.TestCase):
     def test_top_level_command_flag_does_not_hijack_subcommand(
         self,
     ) -> None:
-        """The top-level -c/--command gen flag must not shadow subcommand args."""
+        """The top-level -c/--command one-shot flag must not shadow subcommand args."""
         args = crapsh.build_parser().parse_args(
             [
                 "autopilot-allow",

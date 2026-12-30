@@ -44,6 +44,8 @@ typeset -g _CRAPSH_LAST_EXIT=0
 typeset -g _CRAPSH_PREVIOUS_CMD=""
 typeset -g _CRAPSH_PREVIOUS_EXIT=0
 typeset -g _CRAPSH_PREVIOUS_OUTPUT_FILE=""
+typeset -g _CRAPSH_LAST_FIX_CMD=""
+typeset -g _CRAPSH_LAST_FIX_REASON=""
 typeset -g _CRAPSH_STDERR_FILE=""
 typeset -g _CRAPSH_OUTPUT_FILE=""
 typeset -g _CRAPSH_STDOUT_FD_SAVED=0
@@ -351,6 +353,8 @@ _crapsh_precmd() {
 
   [[ -z "$_CRAPSH_LAST_CMD" ]] && return 0
 
+  _CRAPSH_LAST_FIX_CMD=""
+  _CRAPSH_LAST_FIX_REASON=""
   if (( exit_code != 0 )); then
     local fix_json
     fix_json="$(python3 "$CRAPSH_PY" fix \
@@ -362,15 +366,17 @@ _crapsh_precmd() {
       suggested="$(printf "%s" "$fix_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("cmd",""))')"
       reason="$(printf "%s" "$fix_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("reason",""))')"
       if [[ -n "$suggested" ]]; then
+        _CRAPSH_LAST_FIX_CMD="$suggested"
+        _CRAPSH_LAST_FIX_REASON="$reason"
         print -P "%F{yellow}[crapsh]%f $reason -> %B$suggested%b"
       fi
     fi
   fi
   _crapsh_sf_after_command "$exit_code"
-  _crapsh_plan_after_command
   _CRAPSH_PREVIOUS_CMD=$_CRAPSH_LAST_CMD
   _CRAPSH_PREVIOUS_EXIT=$_CRAPSH_LAST_EXIT
   _CRAPSH_PREVIOUS_OUTPUT_FILE=$_CRAPSH_OUTPUT_FILE
+  _crapsh_plan_after_command
   _CRAPSH_LAST_CMD=""
 }
 
@@ -1051,11 +1057,15 @@ _crapsh_interrupt_widget() {
 
 _crapsh_choose_plan_action() {
   local plan_json="$1"
+  local fix_cmd="${_CRAPSH_LAST_FIX_CMD:-}"
+  local fix_reason="${_CRAPSH_LAST_FIX_REASON:-}"
   local menu
   menu="$(printf "%s" "$plan_json" | python3 -c '
 import json
 import sys
 
+fix_cmd = sys.argv[1].strip()
+fix_reason = sys.argv[2].strip()
 try:
     data = json.load(sys.stdin)
 except (json.JSONDecodeError, UnicodeDecodeError):
@@ -1063,14 +1073,20 @@ except (json.JSONDecodeError, UnicodeDecodeError):
 actions = data.get("actions") if isinstance(data, dict) else None
 if not isinstance(actions, list):
     raise SystemExit(2)
+seen = set()
+if fix_cmd:
+    label = f"Fix: {fix_reason}" if fix_reason else "Fix"
+    print("%s :: %s" % (label, fix_cmd))
+    seen.add(fix_cmd)
 for action in actions[:4]:
     if not isinstance(action, dict):
         continue
     label = str(action.get("label", "action")).strip()
     command = str(action.get("cmd", "")).strip()
-    if command:
+    if command and command not in seen:
+        seen.add(command)
         print("%s :: %s" % (label or "action", command))
-' 2>/dev/null)"
+' "$fix_cmd" "$fix_reason" 2>/dev/null)"
   local parse_rc=$?
   REPLY=""
   if (( parse_rc != 0 )); then

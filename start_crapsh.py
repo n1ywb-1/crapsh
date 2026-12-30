@@ -1042,6 +1042,11 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
         help="repeatable additional INI config",
     )
     parser.add_argument(
+        "-c",
+        "--command",
+        help="run one shell command in the crapsh environment and exit (no warm-up)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="print effective environment and startup content",
@@ -1202,6 +1207,27 @@ def main(arguments: Sequence[str] | None = None) -> int:
         settings = load_settings(parsed, os.environ)
         environment = build_environment(os.environ, settings)
         zshrc = build_zshrc(settings)
+
+        if parsed.command is not None:
+            environment["CRAPSH_WARM_ON_START"] = "0"
+            if parsed.dry_run:
+                print(f"ZSH={settings.zsh}")
+                for key in sorted(
+                    key
+                    for key in environment
+                    if key.startswith("CRAPSH_")
+                ):
+                    print(f"{key}={shlex.quote(environment[key])}")
+                print(f"COMMAND={shlex.quote(parsed.command)}")
+                return 0
+            if not settings.zsh.is_file():
+                raise LauncherError(f"Zsh executable not found: {settings.zsh}")
+            result = subprocess.run(
+                [str(settings.zsh), "-c", parsed.command],
+                env=environment,
+                check=False,
+            )
+            return result.returncode
 
         if parsed.dry_run:
             print(f"ZSH={settings.zsh}")
