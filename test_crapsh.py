@@ -2056,6 +2056,33 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(args.prompt, "hello world")
         self.assertEqual(args.subcmd, "gen")
 
+    def test_dash_c_flag_reaches_mock_inference_server(self) -> None:
+        """The -c flag must drive a real generation call, not stub cmd_gen."""
+        server, url = start_mock_server()
+        try:
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "CRAPSH_URL": url,
+                    "CRAPSH_MODEL": "qwen4-swift-iq4-xs",
+                    "CRAPSH_API_MODE": "openai",
+                    "CRAPSH_TIMEOUT": "5",
+                },
+                clear=True,
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = crapsh.main(["-c", "implement the add function"])
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertIn("def add(a, b):", buf.getvalue())
+        self.assertEqual(
+            MockOllamaHandler.last_payload["routing_hints"]["feature"],
+            "code_generation",
+        )
+
     def test_qa_file_context_is_bounded_and_resolves_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cwd = pathlib.Path(tmp)
@@ -2298,14 +2325,16 @@ class TestCrapshUnit(unittest.TestCase):
             piped_marker = pathlib.Path(tmp) / "piped.txt"
             fake_client.write_text(
                 (
+                    'import json\n'
                     'import pathlib\n'
                     'import sys\n'
                     f'open("{args_marker}", "w").write(" ".join(sys.argv[1:]))\n'
                     'stdin_file = pathlib.Path('
                     'sys.argv[sys.argv.index("--stdin-file") + 1])\n'
                     f'open("{piped_marker}", "w").write(stdin_file.read_text())\n'
-                    'print(json.dumps({"summary":"Review complete.","findings":[]}) '
-                    'if False else "")\n'
+                    'print(json.dumps({"type": "done", '
+                    '"summary": "Review complete.", '
+                    '"findings": [], "scope": "piped"}), flush=True)\n'
                 ),
                 encoding="utf-8",
             )
@@ -2324,7 +2353,7 @@ class TestCrapshUnit(unittest.TestCase):
             arguments = args_marker.read_text(encoding="utf-8")
             piped = piped_marker.read_text(encoding="utf-8")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("change-review --cwd", arguments)
+        self.assertIn("change-review --stream --cwd", arguments)
         self.assertIn("--staged", arguments)
         self.assertIn("--request review security", arguments)
         self.assertIn("--stdin-file", arguments)
@@ -3286,7 +3315,7 @@ class TestCrapshUnit(unittest.TestCase):
     def test_no_cluster_env_in_launcher(self) -> None:
         env = start_crapsh.build_environment({})
         self.assertEqual(env["CRAPSH_URL"], "http://127.0.0.1:8080")
-        self.assertEqual(env["CRAPSH_MODEL"], "qwen4-swift-iq4-xs")
+        self.assertEqual(env["CRAPSH_MODEL"], "qwen4-ud-q4-ks")
         self.assertEqual(env["CRAPSH_ASK_MODEL"], "")
         self.assertEqual(env["CRAPSH_GEN_MODEL"], "")
         self.assertEqual(

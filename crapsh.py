@@ -4397,7 +4397,7 @@ def cmd_autopilot_allow(args: argparse.Namespace) -> int:
                 )
             )
             return 0
-        command = str(getattr(args, "command", "")).strip()
+        command = str(getattr(args, "cmd", "")).strip()
         if not command:
             raise autopilot.BackupError(
                 "usage: autopilot allow COMMAND | "
@@ -4735,7 +4735,7 @@ def build_parser() -> argparse.ArgumentParser:
     allow_action.add_argument("--remove", action="store_true")
     allow_action.add_argument("--list", action="store_true")
     allow_action.add_argument("--clear", action="store_true")
-    p_autopilot_allow.add_argument("--command", default="")
+    p_autopilot_allow.add_argument("--cmd", default="")
     p_autopilot_backup = sub.add_parser("autopilot-backup")
     p_autopilot_backup.add_argument("--cwd", required=True)
     p_autopilot_backup.add_argument(

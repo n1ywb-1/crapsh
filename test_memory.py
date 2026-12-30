@@ -269,20 +269,29 @@ class TestMemoryStore(unittest.TestCase):
             link.symlink_to(target, target_is_directory=True)
             database = root / "memory.sqlite3"
             store = memory.MemoryStore(database)
-            event_id = store.capture(
-                memory.MemoryEvent(
-                    source="crapvim",
-                    feature="chat",
-                    kind="decision",
-                    workspace=str(link),
-                    summary="Canonical workspace paths should match",
-                    tags=("workspace",),
-                    files=(),
-                    outcome="complete",
-                    session_id="symlink-workspace",
-                    model="qwen4",
+            # Git resolves the temporary workspace against the enclosing
+            # repository when a hook exports GIT_DIR; isolate discovery so the
+            # symlink target is canonicalized on its own filesystem terms.
+            hermetic = {
+                key: value
+                for key, value in os.environ.items()
+                if not key.startswith("GIT_")
+            }
+            with mock.patch.dict(os.environ, hermetic, clear=True):
+                event_id = store.capture(
+                    memory.MemoryEvent(
+                        source="crapvim",
+                        feature="chat",
+                        kind="decision",
+                        workspace=str(link),
+                        summary="Canonical workspace paths should match",
+                        tags=("workspace",),
+                        files=(),
+                        outcome="complete",
+                        session_id="symlink-workspace",
+                        model="qwen4",
+                    )
                 )
-            )
             self.assertEqual(
                 store.get(event_id).workspace,
                 str(target.resolve()),

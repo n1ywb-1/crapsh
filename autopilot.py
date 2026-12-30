@@ -677,6 +677,30 @@ def _git_workspace_mounts(
     return root, sorted(external, key=lambda path: (len(path.parts), str(path)))
 
 
+# Git exports these to hooks and to nested invocations. Backup commands always
+# operate on an explicit repository path, so inherited discovery paths would
+# only misdirect them (or corrupt the enclosing repository's index).
+_GIT_ENV_OVERRIDE_KEYS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+)
+
+
+def _repository_environment() -> dict[str, str]:
+    """Return an environment that scopes Git to explicit paths only."""
+    environment = dict(os.environ)
+    for key in _GIT_ENV_OVERRIDE_KEYS:
+        environment.pop(key, None)
+    return environment
+
+
 def _run_backup_git(arguments: list[str]) -> subprocess.CompletedProcess[str]:
     """Run one Git backup command with bounded output and fail-closed status."""
     completed = subprocess.run(
@@ -685,6 +709,7 @@ def _run_backup_git(arguments: list[str]) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=300,
+        env=_repository_environment(),
     )
     if completed.returncode != 0:
         detail = completed.stderr.strip() or completed.stdout.strip()
@@ -726,6 +751,7 @@ def _git_head(repository: pathlib.Path) -> str:
         capture_output=True,
         text=True,
         timeout=30,
+        env=_repository_environment(),
     )
     return completed.stdout.strip() if completed.returncode == 0 else ""
 

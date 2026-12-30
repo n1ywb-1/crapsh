@@ -606,7 +606,7 @@ autopilot() {
     local allowed_command="$*"
     python3 "$CRAPSH_PY" autopilot-allow \
       --allowlist "$CRAPSH_AUTOPILOT_ALLOWLIST" \
-      --command "$allowed_command"
+      --cmd "$allowed_command"
     return $?
   fi
 
@@ -620,7 +620,7 @@ autopilot() {
     python3 "$CRAPSH_PY" autopilot-allow \
       --allowlist "$CRAPSH_AUTOPILOT_ALLOWLIST" \
       --remove \
-      --command "$denied_command"
+      --cmd "$denied_command"
     return $?
   fi
 

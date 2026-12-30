@@ -202,12 +202,29 @@ def resolve_workspace(cwd: str | pathlib.Path) -> str:
     path = pathlib.Path(cwd).expanduser().resolve()
     if path.exists() and not path.is_dir():
         path = path.parent
+    # Scope discovery to the explicit path: a hook or nested call may export
+    # GIT_DIR/GIT_WORK_TREE, which would otherwise resolve this workspace to an
+    # unrelated enclosing repository.
+    environment = dict(os.environ)
+    for key in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    ):
+        environment.pop(key, None)
     completed = subprocess.run(
         ["/usr/bin/git", "-C", str(path), "rev-parse", "--show-toplevel"],
         check=False,
         capture_output=True,
         text=True,
         timeout=3,
+        env=environment,
     )
     if completed.returncode == 0 and completed.stdout.strip():
         return str(pathlib.Path(completed.stdout.strip()).resolve())

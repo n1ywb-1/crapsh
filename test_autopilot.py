@@ -41,6 +41,30 @@ def bubblewrap_available() -> bool:
     return probe.returncode == 0
 
 
+# Git exports these to pre-commit hooks. Throwaway repositories created by the
+# tests below must not resolve against the enclosing repository, or Git would
+# rewrite that repository's config and index.
+_INHERITED_GIT_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+)
+
+
+def hermetic_git_env() -> dict[str, str]:
+    """Return an environment that isolates Git from the enclosing repository."""
+    environment = dict(os.environ)
+    for name in _INHERITED_GIT_VARS:
+        environment.pop(name, None)
+    return environment
+
+
 class TestAutopilotPolicy(unittest.TestCase):
     """Verify deterministic policy around model risk output."""
 
@@ -265,6 +289,23 @@ class TestAutopilotPolicy(unittest.TestCase):
                 (),
             )
 
+    def test_top_level_command_flag_does_not_hijack_subcommand(
+        self,
+    ) -> None:
+        """The top-level -c/--command gen flag must not shadow subcommand args."""
+        args = crapsh.build_parser().parse_args(
+            [
+                "autopilot-allow",
+                "--allowlist",
+                "/tmp/unused-allowlist.json",
+                "--cmd",
+                "git diff --cached",
+            ]
+        )
+        self.assertEqual(args.subcmd, "autopilot-allow")
+        self.assertIsNone(getattr(args, "command", None))
+        self.assertEqual(args.cmd, "git diff --cached")
+
     def test_crapsh_allow_command_cli_persists_and_lists(
         self,
     ) -> None:
@@ -275,7 +316,7 @@ class TestAutopilotPolicy(unittest.TestCase):
                     "autopilot-allow",
                     "--allowlist",
                     str(allowlist),
-                    "--command",
+                    "--cmd",
                     "git diff --cached",
                 ]
             )
@@ -285,7 +326,7 @@ class TestAutopilotPolicy(unittest.TestCase):
                     "autopilot-allow",
                     "--allowlist",
                     str(allowlist),
-                    "--command",
+                    "--cmd",
                     "git diff --cached",
                 ]
             )
@@ -701,6 +742,7 @@ class TestAutopilotSandbox(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                env=hermetic_git_env(),
             )
             subprocess.run(
                 [
@@ -712,6 +754,7 @@ class TestAutopilotSandbox(unittest.TestCase):
                     "test@example.invalid",
                 ],
                 check=True,
+                env=hermetic_git_env(),
             )
             subprocess.run(
                 [
@@ -723,12 +766,14 @@ class TestAutopilotSandbox(unittest.TestCase):
                     "Test User",
                 ],
                 check=True,
+                env=hermetic_git_env(),
             )
             tracked = source / "tracked.txt"
             tracked.write_text("before\n", encoding="utf-8")
             subprocess.run(
                 ["/usr/bin/git", "-C", str(source), "add", "."],
                 check=True,
+                env=hermetic_git_env(),
             )
             subprocess.run(
                 [
@@ -742,6 +787,7 @@ class TestAutopilotSandbox(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                env=hermetic_git_env(),
             )
             tracked.write_text("after\n", encoding="utf-8")
             (source / "untracked.txt").write_text(
@@ -775,6 +821,7 @@ class TestAutopilotSandbox(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                env=hermetic_git_env(),
             )
             self.assertIn(" M tracked.txt", status.stdout)
             self.assertIn("?? untracked.txt", status.stdout)
@@ -1096,6 +1143,7 @@ class TestAutopilotSandbox(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
+                env=hermetic_git_env(),
             )
             self.assertEqual(
                 initialized.returncode,
