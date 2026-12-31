@@ -4546,11 +4546,11 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
                 "history": getattr(args, "history", ""),
                 "output_tail": getattr(args, "output_tail", ""),
             },
-            max_tokens=args.max_tokens,
-            temperature=args.temp,
-            top_p=args.top_p,
-            stop=args.stop,
-            seed=args.seed,
+            max_tokens=getattr(args, "max_tokens", 256),
+            temperature=getattr(args, "temp", 0.7),
+            top_p=getattr(args, "top_p", 0.9),
+            stop=getattr(args, "stop", None),
+            seed=getattr(args, "seed", None),
         )
     except Exception as exc:
         print(
