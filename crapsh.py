@@ -3129,6 +3129,96 @@ def cmd_exask(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tag(node: Node, args: argparse.Namespace) -> int:
+    """Classify lines or documents from stdin/files with a text classification model."""
+    # Read input lines
+    lines = []
+    if args.files:
+        for f in args.files:
+            try:
+                content = f.read_text(encoding="utf-8", errors="replace")
+                if args.line:
+                    lines.extend(content.splitlines())
+                else:
+                    lines.append(content)
+            except Exception as e:
+                print(f"[tag] Failed to read {f}: {e}", file=sys.stderr)
+                return 1
+    else:
+        # Read from stdin
+        import sys
+        content = sys.stdin.read()
+        if args.line:
+            lines = content.splitlines()
+        else:
+            lines = [content] if content else []
+    
+    if not lines:
+        return 0
+    
+    # Load classification model
+    model_name = args.model or "distilbert-base-uncased-finetuned-sst-2-english"
+    threshold = args.threshold
+    filter_label = args.filter
+    
+    try:
+        import torch
+        from transformers import AutoTokenizer, AutoModelForSequenceClassification
+    except ImportError as e:
+        print(f"[tag] Required dependency not installed: {e}", file=sys.stderr)
+        print("[tag] Install with: pip install transformers torch", file=sys.stderr)
+        return 1
+    
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_name)
+        model = AutoModelForSequenceClassification.from_pretrained(model_name)
+        model.eval()
+    except Exception as e:
+        print(f"[tag] Failed to load model {model_name}: {e}", file=sys.stderr)
+        return 1
+    
+    # Get label names from model config
+    id2label = model.config.id2label if hasattr(model.config, 'id2label') else {0: "NEGATIVE", 1: "POSITIVE"}
+    
+    # Process in batches for efficiency
+    batch_size = 32
+    for i in range(0, len(lines), batch_size):
+        batch = lines[i:i+batch_size]
+        inputs = tokenizer(
+            batch,
+            return_tensors="pt",
+            truncation=True,
+            padding=True,
+            max_length=512,
+        )
+        with torch.no_grad():
+            outputs = model(**inputs)
+            probs = torch.softmax(outputs.logits, dim=-1)
+            preds = torch.argmax(probs, dim=-1)
+            scores = probs[torch.arange(len(batch)), preds]
+        
+        for line, pred, score in zip(batch, preds.tolist(), scores.tolist()):
+            label = id2label.get(pred, str(pred))
+            
+            if filter_label and label != filter_label:
+                continue
+            if score < threshold:
+                continue
+            
+            if args.json:
+                import json
+                out = {"label": label, "text": line}
+                if args.scores:
+                    out["score"] = float(score)
+                print(json.dumps(out))
+            else:
+                if args.scores:
+                    print(f"{float(score):.4f} {label}\t{line}")
+                else:
+                    print(f"{label}\t{line}")
+    return 0
+
+
 RISK_CHOICES = (
     "read_only",
     "mutating",
@@ -4944,6 +5034,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_exask.add_argument("-o", "--offsets", action="store_true", help="Print START:END byte offsets alongside the answer")
     p_exask.add_argument("-s", "--score", action="store_true", help="Print confidence score on stderr (or in JSON with -j)")
     p_exask.add_argument("-j", "--json", action="store_true", help="Output JSON object with answer, score, and span")
+    p_tag = sub.add_parser("tag")
+    p_tag.add_argument("--model", default="distilbert-base-uncased-finetuned-sst-2-english")
+    p_tag.add_argument("-l", "--line", action="store_true", help="Classify each line independently instead of whole input")
+    p_tag.add_argument("-s", "--scores", action="store_true", help="Prefix output with confidence score")
+    p_tag.add_argument("-c", "--filter", default="", help="Only pass through inputs matching LABEL (like grep)")
+    p_tag.add_argument("-t", "--threshold", type=float, default=0.0, help="Minimum confidence required to match (default: 0.0)")
+    p_tag.add_argument("-j", "--json", action="store_true", help="Output newline-delimited JSON objects")
+    p_tag.add_argument("files", nargs="*", type=pathlib.Path, help="Files to classify (default: stdin)")
     p_risk = sub.add_parser("risk")
     p_risk.add_argument("--cwd", default=".")
     p_risk.add_argument("--operation", default="")
@@ -5076,6 +5174,8 @@ def main(argv: list[str] | None = None) -> int:
             p = build_parser()
             p.error("exask requires --question in query mode (or pass question as positional args)")
         return cmd_exask(node, args)
+    if args.subcmd == "tag":
+        return cmd_tag(node, args)
     if args.subcmd == "risk":
         if not args.operation.strip():
             p = build_parser()
