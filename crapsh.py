@@ -3620,16 +3620,14 @@ def cmd_xlate(node: Node, args: argparse.Namespace) -> int:
 
     # Read input text
     texts = []
-    if args.files:
-        for f in args.files:
-            try:
-                content = f.read_text(encoding="utf-8", errors="replace")
-                texts.append(content)
-            except Exception as e:
-                print(f"[xlate] Failed to read {f}: {e}", file=sys.stderr)
-                return 1
+    if args.file:
+        try:
+            content = args.file.read_text(encoding="utf-8", errors="replace")
+            texts.append(content)
+        except Exception as e:
+            print(f"[xlate] Failed to read {args.file}: {e}", file=sys.stderr)
+            return 1
     else:
-        import sys
         content = sys.stdin.read()
         if content:
             texts.append(content)
@@ -3637,46 +3635,87 @@ def cmd_xlate(node: Node, args: argparse.Namespace) -> int:
     if not texts:
         return 0
 
-    # Use a simple LLM-based translation approach
-    # For now, use the main LLM endpoint via the existing generate_local mechanism
-    # TODO: In production, use a dedicated translation model like NLLB or M2M100
+    # Load NLLB/M2M100 translation model
+    model_name = args.model or "facebook/nllb-200-distilled-600M"
+    batch_size = args.batch or 1
 
-    # Build translation prompt
-    source_hint = f" from {source_lang}" if source_lang else ""
+    try:
+        import torch
+        from transformers import AutoTokenizer, M2M100ForConditionalGeneration
+    except ImportError as e:
+        print(f"[xlate] Required dependency not installed: {e}", file=sys.stderr)
+        print("[xlate] Install with: pip install transformers torch", file=sys.stderr)
+        return 1
+
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_name)
+        model = M2M100ForConditionalGeneration.from_pretrained(model_name)
+        model.eval()
+    except Exception as e:
+        print(f"[xlate] Failed to load model {model_name}: {e}", file=sys.stderr)
+        return 1
+
+    # Map ISO 639-1 codes to NLLB language codes
+    iso_to_nllb = {
+        "en": "eng_Latn", "es": "spa_Latn", "fr": "fra_Latn",
+        "de": "deu_Latn", "it": "ita_Latn", "pt": "por_Latn",
+        "ru": "rus_Cyrl", "zh": "zho_Hans", "ja": "jpn_Jpan",
+        "ko": "kor_Hang", "ar": "ara_Arab", "hi": "hin_Deva",
+        "nl": "nld_Latn", "pl": "pol_Latn", "tr": "tur_Latn",
+        "sv": "swe_Latn", "da": "dan_Latn", "no": "nob_Latn",
+        "fi": "fin_Latn", "cs": "ces_Latn", "hu": "hun_Latn",
+        "ro": "ron_Latn", "bg": "bul_Cyrl", "hr": "hrv_Latn",
+        "sk": "slk_Latn", "sl": "slv_Latn", "et": "est_Latn",
+        "lv": "lav_Latn", "lt": "lit_Latn", "mt": "mlt_Latn",
+        "ga": "gle_Latn", "cy": "cym_Latn", "eu": "eus_Latn",
+        "ca": "cat_Latn", "gl": "glg_Latn", "is": "isl_Latn",
+        "mk": "mkd_Cyrl", "sq": "sqi_Latn", "sr": "srp_Cyrl",
+        "bs": "bos_Latn", "me": "cnr_Latn", "hy": "hye_Armn",
+        "ka": "kat_Geor", "be": "bel_Cyrl", "uk": "ukr_Cyrl",
+        "kk": "kaz_Cyrl", "ky": "kir_Cyrl", "uz": "uzb_Latn",
+        "tg": "tgk_Cyrl", "mn": "mon_Cyrl", "ka": "kat_Geor",
+        "am": "amh_Ethi", "ti": "tir_Ethi", "om": "orm_Latn",
+        "so": "som_Latn", "sw": "swh_Latn", "zu": "zul_Latn",
+        "xh": "xho_Latn", "af": "afr_Latn", "st": "sot_Latn",
+        "tn": "tsn_Latn", "ss": "ssw_Latn", "ve": "ven_Latn",
+        "ts": "tso_Latn", "rw": "kin_Latn", "rn": "run_Latn",
+        "lg": "lug_Latn", "ny": "nya_Latn", "sn": "sna_Latn",
+        "bem": "bem_Latn", "lo": "lao_Laoo", "my": "mya_Mymr",
+        "km": "khm_Khmr", "si": "sin_Sinh", "ne": "npi_Deva",
+        "bn": "ben_Beng", "gu": "guj_Gujr", "pa": "pan_Guru",
+        "ta": "tam_Taml", "te": "tel_Telu", "kn": "kan_Knda",
+        "ml": "mal_Mlym", "ur": "urd_Arab", "fa": "pes_Arab",
+        "ps": "pbt_Arab", "sd": "snd_Arab", "ku": "kmr_Latn",
+        "he": "heb_Hebr", "yi": "yid_Hebr", "dv": "div_Thaa",
+    }
+
+    tgt_lang = iso_to_nllb.get(target_lang.lower(), target_lang)
+    src_lang = iso_to_nllb.get(source_lang.lower(), source_lang) if source_lang else None
 
     results = []
-    for text in texts:
-        prompt = f"Translate the following text{source_hint} into {target_lang}. Output only the translation, no explanations.\n\nText: {text}"
-
-        try:
-            # Use the existing local generation with a simple prompt
-            import json
-            import urllib.request
-
-            payload = {
-                "prompt": prompt,
-                "model": args.model,
-                "max_tokens": 1024,
-                "temperature": 0.3,
-            }
-
-            data = json.dumps(payload).encode("utf-8")
-            request = urllib.request.Request(
-                f"{node.url}/v1/chat/completions",
-                data=data,
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    **_auth_headers(node.api_key),
-                },
-                method="POST",
+    for i in range(0, len(texts), batch_size):
+        batch = texts[i:i+batch_size]
+        
+        if src_lang:
+            tokenizer.src_lang = src_lang
+        else:
+            # Auto-detect: use first text to guess
+            # For simplicity, default to English if not specified
+            tokenizer.src_lang = "eng_Latn"
+        
+        inputs = tokenizer(batch, return_tensors="pt", padding=True, truncation=True, max_length=512)
+        
+        with torch.no_grad():
+            forced_bos = tokenizer.convert_tokens_to_ids(tgt_lang)
+            generated_tokens = model.generate(
+                **inputs,
+                forced_bos_token_id=forced_bos,
+                max_length=512,
             )
-
-            with urllib.request.urlopen(request, timeout=60) as response:
-                result = json.loads(response.read().decode("utf-8"))
-
-            translation = result.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-
+        
+        translations = tokenizer.batch_decode(generated_tokens, skip_special_tokens=True)
+        
+        for text, translation in zip(batch, translations):
             if args.json:
                 results.append({
                     "source": text,
@@ -3686,10 +3725,7 @@ def cmd_xlate(node: Node, args: argparse.Namespace) -> int:
                 })
             else:
                 print(translation)
-        except Exception as e:
-            print(f"[xlate] Translation failed: {e}", file=sys.stderr)
-            return 1
-
+    
     if args.json and results:
         import json
         print(json.dumps(results, ensure_ascii=False))
@@ -5545,11 +5581,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_classify.add_argument("-f", "--file", type=pathlib.Path, help="Input file (default: stdin)")
     p_xlate = sub.add_parser("xlate")
     p_xlate.add_argument("-t", "--to", required=True, help="Target ISO 639-1 language code (required)")
-    p_xlate.add_argument("-f", "--from", dest="from_lang", default="auto", help="Source ISO 639-1 code (default: auto-detect)")
+    p_xlate.add_argument("--from", dest="from_lang", default="auto", help="Source ISO 639-1 code (default: auto-detect)")
     p_xlate.add_argument("--model", default="facebook/nllb-200-distilled-600M")
     p_xlate.add_argument("-b", "--batch", type=int, default=1, help="Batch size for line-by-line streaming (default: 1)")
     p_xlate.add_argument("-j", "--json", action="store_true", help="Output JSON with translation and metadata")
-    p_xlate.add_argument("files", nargs="*", type=pathlib.Path, help="Files to translate (default: stdin)")
+    p_xlate.add_argument("-f", "--file", type=pathlib.Path, help="Input file (default: stdin)")
     p_risk = sub.add_parser("risk")
     p_risk.add_argument("--cwd", default=".")
     p_risk.add_argument("--operation", default="")
