@@ -3608,6 +3608,94 @@ def cmd_classify(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_xlate(node: Node, args: argparse.Namespace) -> int:
+    """Translate text from stdin or FILE into a target language."""
+    import sys
+    target_lang = args.to
+    if not target_lang:
+        print("[xlate] --to target language is required", file=sys.stderr)
+        return 1
+
+    source_lang = args.from_lang if args.from_lang != "auto" else None
+
+    # Read input text
+    texts = []
+    if args.files:
+        for f in args.files:
+            try:
+                content = f.read_text(encoding="utf-8", errors="replace")
+                texts.append(content)
+            except Exception as e:
+                print(f"[xlate] Failed to read {f}: {e}", file=sys.stderr)
+                return 1
+    else:
+        import sys
+        content = sys.stdin.read()
+        if content:
+            texts.append(content)
+
+    if not texts:
+        return 0
+
+    # Use a simple LLM-based translation approach
+    # For now, use the main LLM endpoint via the existing generate_local mechanism
+    # TODO: In production, use a dedicated translation model like NLLB or M2M100
+
+    # Build translation prompt
+    source_hint = f" from {source_lang}" if source_lang else ""
+
+    results = []
+    for text in texts:
+        prompt = f"Translate the following text{source_hint} into {target_lang}. Output only the translation, no explanations.\n\nText: {text}"
+
+        try:
+            # Use the existing local generation with a simple prompt
+            import json
+            import urllib.request
+
+            payload = {
+                "prompt": prompt,
+                "model": args.model,
+                "max_tokens": 1024,
+                "temperature": 0.3,
+            }
+
+            data = json.dumps(payload).encode("utf-8")
+            request = urllib.request.Request(
+                f"{node.url}/v1/chat/completions",
+                data=data,
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    **_auth_headers(node.api_key),
+                },
+                method="POST",
+            )
+
+            with urllib.request.urlopen(request, timeout=60) as response:
+                result = json.loads(response.read().decode("utf-8"))
+
+            translation = result.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+
+            if args.json:
+                results.append({
+                    "source": text,
+                    "translation": translation,
+                    "source_lang": source_lang or "auto",
+                    "target_lang": target_lang,
+                })
+            else:
+                print(translation)
+        except Exception as e:
+            print(f"[xlate] Translation failed: {e}", file=sys.stderr)
+            return 1
+
+    if args.json and results:
+        import json
+        print(json.dumps(results, ensure_ascii=False))
+    return 0
+
+
 RISK_CHOICES = (
     "read_only",
     "mutating",
@@ -5455,6 +5543,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_classify.add_argument("-j", "--json", action="store_true", help="Output JSON object mapping labels to scores")
     p_classify.add_argument("labels", nargs="*", help="Candidate labels to score against")
     p_classify.add_argument("-f", "--file", type=pathlib.Path, help="Input file (default: stdin)")
+    p_xlate = sub.add_parser("xlate")
+    p_xlate.add_argument("-t", "--to", required=True, help="Target ISO 639-1 language code (required)")
+    p_xlate.add_argument("-f", "--from", dest="from_lang", default="auto", help="Source ISO 639-1 code (default: auto-detect)")
+    p_xlate.add_argument("--model", default="facebook/nllb-200-distilled-600M")
+    p_xlate.add_argument("-b", "--batch", type=int, default=1, help="Batch size for line-by-line streaming (default: 1)")
+    p_xlate.add_argument("-j", "--json", action="store_true", help="Output JSON with translation and metadata")
+    p_xlate.add_argument("files", nargs="*", type=pathlib.Path, help="Files to translate (default: stdin)")
     p_risk = sub.add_parser("risk")
     p_risk.add_argument("--cwd", default=".")
     p_risk.add_argument("--operation", default="")
@@ -5595,6 +5690,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_tqa(node, args)
     if args.subcmd == "classify":
         return cmd_classify(node, args)
+    if args.subcmd == "xlate":
+        return cmd_xlate(node, args)
     if args.subcmd == "risk":
         if not args.operation.strip():
             p = build_parser()
