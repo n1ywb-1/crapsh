@@ -3056,7 +3056,7 @@ def cmd_maybe(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_exask(node: Node, args: argparse.Namespace) -> int:
+def cmd_query(node: Node, args: argparse.Namespace) -> int:
     """Extractive ask: query a QA model for a span from context."""
     if args.server:
         # Server mode - start the exask server (blocks until interrupted)
@@ -3076,10 +3076,10 @@ def cmd_exask(node: Node, args: argparse.Namespace) -> int:
                 "--model", args.model,
             ], env=env, check=True)
         except KeyboardInterrupt:
-            print("[exask] Server stopped.")
+            print("[query] Server stopped.")
             return 0
         except subprocess.CalledProcessError as e:
-            print(f"[exask] Server failed: {e}", file=sys.stderr)
+            print(f"[query] Server failed: {e}", file=sys.stderr)
             return 1
         return 0
     
@@ -3088,7 +3088,7 @@ def cmd_exask(node: Node, args: argparse.Namespace) -> int:
     if not question and getattr(args, "question_args", None):
         question = " ".join(args.question_args).strip()
     if not question:
-        print("[exask] --question is required in query mode (or pass question as positional args)", file=sys.stderr)
+        print("[query] --question is required in query mode (or pass question as positional args)", file=sys.stderr)
         return 1
     
     # Read context
@@ -3097,18 +3097,18 @@ def cmd_exask(node: Node, args: argparse.Namespace) -> int:
         try:
             context = args.context_file.read_text(encoding="utf-8")
         except Exception as e:
-            print(f"[exask] Failed to read context file: {e}", file=sys.stderr)
+            print(f"[query] Failed to read context file: {e}", file=sys.stderr)
             return 1
     else:
         # Use piped context (like other commands)
         try:
             context = read_piped_context(args)
         except ValueError as exc:
-            print(f"[exask] {exc}", file=sys.stderr)
+            print(f"[query] {exc}", file=sys.stderr)
             return 1
     
     if not context:
-        print("[exask] No context provided (need --context-file or piped context)", file=sys.stderr)
+        print("[query] No context provided (need --context-file or piped context)", file=sys.stderr)
         return 1
     
     # Query the server
@@ -3137,14 +3137,14 @@ def cmd_exask(node: Node, args: argparse.Namespace) -> int:
             result = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        print(f"[exask] Server returned HTTP {exc.code}: {detail}", file=sys.stderr)
+        print(f"[query] Server returned HTTP {exc.code}: {detail}", file=sys.stderr)
         return 1
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-        print(f"[exask] Request failed: {exc}", file=sys.stderr)
+        print(f"[query] Request failed: {exc}", file=sys.stderr)
         return 1
     
     if "error" in result:
-        print(f"[exask] Server error: {result['error']}", file=sys.stderr)
+        print(f"[query] Server error: {result['error']}", file=sys.stderr)
         return 1
     
     answer = result.get("answer", "")
@@ -3153,7 +3153,7 @@ def cmd_exask(node: Node, args: argparse.Namespace) -> int:
     score = result.get("score", 0.0)
     
     if not answer:
-        print("[exask] No answer found", file=sys.stderr)
+        print("[query] No answer found", file=sys.stderr)
         return 1
     
     if args.json:
@@ -3169,7 +3169,7 @@ def cmd_exask(node: Node, args: argparse.Namespace) -> int:
             print(answer)
         if args.score:
             import sys
-            print(f"[exask] score: {score:.4f}", file=sys.stderr)
+            print(f"[query] score: {score:.4f}", file=sys.stderr)
     return 0
 
 
@@ -5980,19 +5980,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_maybe.add_argument("--git-status", default="")
     p_maybe.add_argument("--history", default="")
     p_maybe.add_argument("--output-tail", default="")
-    p_exask = sub.add_parser("exask")
-    p_exask.add_argument("--question", default="")
-    p_exask.add_argument("question_args", nargs="*", help="Question as positional arguments (if --question not used)")
-    p_exask.add_argument("--context-file", type=pathlib.Path)
-    p_exask.add_argument("--server", action="store_true")
-    p_exask.add_argument("--host", default="127.0.0.1")
-    p_exask.add_argument("--port", type=int, default=8084)
-    p_exask.add_argument("--model", default="deepset/minilm-uncased-squad2")
-    p_exask.add_argument("--host-for-query", default="127.0.0.1")
-    p_exask.add_argument("--port-for-query", type=int, default=8084)
-    p_exask.add_argument("-o", "--offsets", action="store_true", help="Print START:END byte offsets alongside the answer")
-    p_exask.add_argument("-s", "--score", action="store_true", help="Print confidence score on stderr (or in JSON with -j)")
-    p_exask.add_argument("-j", "--json", action="store_true", help="Output JSON object with answer, score, and span")
+    p_query = sub.add_parser("query")
+    p_query.add_argument("--question", default="")
+    p_query.add_argument("question_args", nargs="*", help="Question as positional arguments (if --question not used)")
+    p_query.add_argument("--context-file", type=pathlib.Path)
+    p_query.add_argument("--server", action="store_true")
+    p_query.add_argument("--host", default="127.0.0.1")
+    p_query.add_argument("--port", type=int, default=8084)
+    p_query.add_argument("--model", default="deepset/minilm-uncased-squad2")
+    p_query.add_argument("--host-for-query", default="127.0.0.1")
+    p_query.add_argument("--port-for-query", type=int, default=8084)
+    p_query.add_argument("-o", "--offsets", action="store_true", help="Print START:END byte offsets alongside the answer")
+    p_query.add_argument("-s", "--score", action="store_true", help="Print confidence score on stderr (or in JSON with -j)")
+    p_query.add_argument("-j", "--json", action="store_true", help="Output JSON object with answer, score, and span")
     p_tag = sub.add_parser("tag")
     p_tag.add_argument("--model", default="distilbert-base-uncased-finetuned-sst-2-english")
     p_tag.add_argument("-l", "--line", action="store_true", help="Classify each line independently instead of whole input")
@@ -6176,14 +6176,14 @@ def main(argv: list[str] | None = None) -> int:
             p = build_parser()
             p.error("maybe requires --question")
         return cmd_maybe(node, args)
-    if args.subcmd == "exask":
+    if args.subcmd == "query":
         question = args.question.strip()
         if not question and getattr(args, "question_args", None):
             question = " ".join(args.question_args).strip()
         if not args.server and not question:
             p = build_parser()
-            p.error("exask requires --question in query mode (or pass question as positional args)")
-        return cmd_exask(node, args)
+            p.error("query requires --question in query mode (or pass question as positional args)")
+        return cmd_query(node, args)
     if args.subcmd == "tag":
         return cmd_tag(node, args)
     if args.subcmd == "annotate":
