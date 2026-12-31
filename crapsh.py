@@ -52,6 +52,22 @@ AUTOPILOT_DEFAULT_BACKUP_DIR = (
     pathlib.Path.home() / ".local/state/crapsh/autopilot-backups"
 )
 
+# Documented fallback HuggingFace model IDs for the local media commands.
+# Operators override any entry through the [crapsh] INI section, the matching
+# CRAPSH_<COMMAND>_MODEL environment variable, or the command's --model flag.
+MEDIA_MODEL_DEFAULTS: dict[str, str] = {
+    "tag": "distilbert-base-uncased-finetuned-sst-2-english",
+    "annotate": "dslim/bert-base-NER",
+    "tqa": "google/tapas-base-finetuned-wtq",
+    "classify": "facebook/bart-large-mnli",
+    "xlate": "facebook/nllb-200-distilled-600M",
+    "condense": "facebook/bart-large-cnn",
+    "embed": "sentence-transformers/all-MiniLM-L6-v2",
+    "sim": "sentence-transformers/all-MiniLM-L6-v2",
+    "rerank": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+    "query": "deepset/minilm-uncased-squad2",
+}
+
 
 @dataclasses.dataclass(frozen=True)
 class Node:
@@ -69,6 +85,7 @@ class Node:
     menu_max_tokens: int = MENU_DEFAULT_MAX_TOKENS
     autopilot_reasoning: bool = True
     autopilot_max_tokens: int = AUTOPILOT_DEFAULT_MAX_TOKENS
+    media_models: dict[str, str] = dataclasses.field(default_factory=dict)
     api_key: str = dataclasses.field(default="", repr=False)
 
 
@@ -425,6 +442,14 @@ def load_config() -> Node:
     if summarize_model and summarize_url and (api_mode != "google" or summarize_url not in {"http://127.0.0.1:8082", "http://localhost:8082"}):
         feature_urls["log_summary"] = summarize_url
 
+    media_models = {
+        command: os.environ.get(
+            f"CRAPSH_{command.upper()}_MODEL",
+            "",
+        ).strip()
+        for command in MEDIA_MODEL_DEFAULTS
+    }
+
     system1_default = default_url if api_mode == "google" else "http://127.0.0.1:8083"
     system1_url = os.environ.get(
         "CRAPSH_SYSTEM1_URL",
@@ -450,6 +475,11 @@ def load_config() -> Node:
             "",
         ).strip(),
         feature_urls=feature_urls,
+        media_models={
+            command: model
+            for command, model in media_models.items()
+            if model
+        },
         menu_max_tokens=menu_max_tokens,
         autopilot_reasoning=autopilot_reasoning_raw in {
             "1",
@@ -571,6 +601,20 @@ def append_retrieved_memory(
 def model_for_feature(node: Node, task: str) -> str:
     """Return the feature model or the local endpoint default."""
     return node.feature_models.get(task, node.model)
+
+
+def media_model_for(
+    node: Node,
+    command: str,
+    cli_value: str | None,
+) -> str:
+    """Resolve one media-command model from CLI, config, then built-in."""
+    if cli_value:
+        return cli_value
+    configured = node.media_models.get(command, "").strip()
+    if configured:
+        return configured
+    return MEDIA_MODEL_DEFAULTS[command]
 
 
 def url_for_feature(node: Node, task: str) -> str:
@@ -3152,6 +3196,7 @@ def cmd_maybe(node: Node, args: argparse.Namespace) -> int:
 
 def cmd_query(node: Node, args: argparse.Namespace) -> int:
     """Extractive ask: query a QA model for a span from context."""
+    model_name = media_model_for(node, "query", args.model)
     if args.server:
         # Server mode - start the exask server (blocks until interrupted)
         import subprocess
@@ -3167,7 +3212,7 @@ def cmd_query(node: Node, args: argparse.Namespace) -> int:
                 "serve",
                 "--host", args.host,
                 "--port", str(args.port),
-                "--model", args.model,
+                "--model", model_name,
             ], env=env, check=True)
         except KeyboardInterrupt:
             print("[query] Server stopped.")
@@ -3295,7 +3340,7 @@ def cmd_tag(node: Node, args: argparse.Namespace) -> int:
         return 0
     
     # Load classification model
-    model_name = args.model or "distilbert-base-uncased-finetuned-sst-2-english"
+    model_name = media_model_for(node, "tag", args.model)
     threshold = args.threshold
     filter_label = args.filter
     
@@ -3380,7 +3425,7 @@ def cmd_annotate(node: Node, args: argparse.Namespace) -> int:
         return 0
     
     # Load NER model
-    model_name = args.model or "dslim/bert-base-NER"
+    model_name = media_model_for(node, "annotate", args.model)
     filter_label = args.filter
     
     try:
@@ -3673,7 +3718,7 @@ def cmd_classify(node: Node, args: argparse.Namespace) -> int:
         return 0
 
     # Load NLI model
-    model_name = args.model or "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
+    model_name = media_model_for(node, "classify", args.model)
 
     try:
         import torch
@@ -3774,7 +3819,7 @@ def cmd_xlate(node: Node, args: argparse.Namespace) -> int:
         return 0
 
     # Load NLLB/M2M100 translation model
-    model_name = args.model or "facebook/nllb-200-distilled-600M"
+    model_name = media_model_for(node, "xlate", args.model)
     batch_size = args.batch or 1
 
     try:
@@ -3896,7 +3941,7 @@ def cmd_condense(node: Node, args: argparse.Namespace) -> int:
     full_text = "\n\n".join(texts)
     
     # Load summarization model (BART, LED, Pegasus, etc.)
-    model_name = args.model or "facebook/bart-large-cnn"
+    model_name = media_model_for(node, "condense", args.model)
     
     try:
         import torch
@@ -3997,7 +4042,7 @@ def cmd_embed(node: Node, args: argparse.Namespace) -> int:
     if not texts:
         return 0
     
-    model_name = args.model or "sentence-transformers/all-MiniLM-L6-v2"
+    model_name = media_model_for(node, "embed", args.model)
     
     try:
         import torch
@@ -4767,7 +4812,7 @@ def cmd_sim(node: Node, args: argparse.Namespace) -> int:
         print("[sim] Install with: pip install sentence-transformers torch", file=sys.stderr)
         return 1
     
-    model_name = args.model or "sentence-transformers/all-MiniLM-L6-v2"
+    model_name = media_model_for(node, "sim", args.model)
     
     try:
         model = SentenceTransformer(model_name)
@@ -4834,7 +4879,7 @@ def cmd_rerank(node: Node, args: argparse.Namespace) -> int:
         print("[rerank] Install with: pip install sentence-transformers torch", file=sys.stderr)
         return 1
     
-    model_name = args.model or "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    model_name = media_model_for(node, "rerank", args.model)
     
     try:
         model = CrossEncoder(model_name)
@@ -6058,14 +6103,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_fill.add_argument("-j", "--json", action="store_true", help="Output JSON array of predictions")
     p_fill.add_argument("files", nargs="*", type=pathlib.Path, help="Files to fill (default: stdin)")
     p_sim = sub.add_parser("sim")
-    p_sim.add_argument("--model", default="sentence-transformers/all-MiniLM-L6-v2")
+    p_sim.add_argument(
+        "--model",
+        default="",
+        help="Embedding model (default: configured sim_model)",
+    )
     p_sim.add_argument("-q", "--query", help="Score each line from stdin against TEXT")
     p_sim.add_argument("-t", "--threshold", type=float, help="Only print lines with similarity >= FLOAT")
     p_sim.add_argument("-d", "--delimiter", default="\t", help="Output delimiter between score and line (default: TAB)")
     p_sim.add_argument("text_a", nargs="?", help="First text to compare")
     p_sim.add_argument("text_b", nargs="?", help="Second text to compare (default: stdin)")
     p_rerank = sub.add_parser("rerank")
-    p_rerank.add_argument("--model", default="cross-encoder/ms-marco-MiniLM-L-6-v2")
+    p_rerank.add_argument(
+        "--model",
+        default="",
+        help="Cross-encoder model (default: configured rerank_model)",
+    )
     p_rerank.add_argument("-k", "--top-k", type=int, help="Only output the top NUM ranked results")
     p_rerank.add_argument("-f", "--files", action="store_true", help="Treat stdin lines as file paths and read their contents")
     p_rerank.add_argument("-s", "--scores", action="store_true", help="Prefix each output line with its relevance score")
@@ -6088,14 +6141,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_query.add_argument("--server", action="store_true")
     p_query.add_argument("--host", default="127.0.0.1")
     p_query.add_argument("--port", type=int, default=8084)
-    p_query.add_argument("--model", default="deepset/minilm-uncased-squad2")
+    p_query.add_argument(
+        "--model",
+        default="",
+        help="QA model (default: configured query_model)",
+    )
     p_query.add_argument("--host-for-query", default="127.0.0.1")
     p_query.add_argument("--port-for-query", type=int, default=8084)
     p_query.add_argument("-o", "--offsets", action="store_true", help="Print START:END byte offsets alongside the answer")
     p_query.add_argument("-s", "--score", action="store_true", help="Print confidence score on stderr (or in JSON with -j)")
     p_query.add_argument("-j", "--json", action="store_true", help="Output JSON object with answer, score, and span")
     p_tag = sub.add_parser("tag")
-    p_tag.add_argument("--model", default="distilbert-base-uncased-finetuned-sst-2-english")
+    p_tag.add_argument(
+        "--model",
+        default="",
+        help="Classification model (default: configured tag_model)",
+    )
     p_tag.add_argument("-l", "--line", action="store_true", help="Classify each line independently instead of whole input")
     p_tag.add_argument("-s", "--scores", action="store_true", help="Prefix output with confidence score")
     p_tag.add_argument("-c", "--filter", default="", help="Only pass through inputs matching LABEL (like grep)")
@@ -6103,14 +6164,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_tag.add_argument("-j", "--json", action="store_true", help="Output newline-delimited JSON objects")
     p_tag.add_argument("files", nargs="*", type=pathlib.Path, help="Files to classify (default: stdin)")
     p_annotate = sub.add_parser("annotate")
-    p_annotate.add_argument("--model", default="dslim/bert-base-NER")
+    p_annotate.add_argument(
+        "--model",
+        default="",
+        help="NER model (default: configured annotate_model)",
+    )
     p_annotate.add_argument("-i", "--inline", action="store_true", help="Print text with inline [token/LABEL] tags instead of TSV")
     p_annotate.add_argument("-f", "--filter", default="", help="Only emit spans matching LABEL")
     p_annotate.add_argument("-s", "--scores", action="store_true", help="Include confidence score column in TSV output")
     p_annotate.add_argument("-j", "--json", action="store_true", help="Output JSON array of span objects")
     p_annotate.add_argument("files", nargs="*", type=pathlib.Path, help="Files to annotate (default: stdin)")
     p_tqa = sub.add_parser("tqa")
-    p_tqa.add_argument("--model", default="google/tapas-base-finetuned-wtq")
+    p_tqa.add_argument(
+        "--model",
+        default="",
+        help="Table QA model (default: configured tqa_model)",
+    )
     p_tqa.add_argument("-d", "--delimiter", default="", help="Input field delimiter (default: auto-detect)")
     p_tqa.add_argument("-H", "--no-header", action="store_true", help="Treat the first row as data, not column names")
     p_tqa.add_argument("-c", "--cells", action="store_true", help="Include source cell coordinates in output")
@@ -6118,7 +6187,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_tqa.add_argument("query", help="Natural language question")
     p_tqa.add_argument("file", nargs="?", type=pathlib.Path, help="Input file (default: stdin)")
     p_classify = sub.add_parser("classify")
-    p_classify.add_argument("--model", default="facebook/bart-large-mnli")
+    p_classify.add_argument(
+        "--model",
+        default="",
+        help="NLI model (default: configured classify_model)",
+    )
     p_classify.add_argument("-a", "--all", action="store_true", help="Print all labels sorted by descending score")
     p_classify.add_argument("-M", "--multi-label", action="store_true", help="Treat labels as independent (sigmoid instead of softmax)")
     p_classify.add_argument("-s", "--scores", action="store_true", help="Include numeric probability scores")
@@ -6129,19 +6202,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_xlate = sub.add_parser("xlate")
     p_xlate.add_argument("-t", "--to", required=True, help="Target ISO 639-1 language code (required)")
     p_xlate.add_argument("--from", dest="from_lang", default="auto", help="Source ISO 639-1 code (default: auto-detect)")
-    p_xlate.add_argument("--model", default="facebook/nllb-200-distilled-600M")
+    p_xlate.add_argument(
+        "--model",
+        default="",
+        help="Translation model (default: configured xlate_model)",
+    )
     p_xlate.add_argument("-b", "--batch", type=int, default=1, help="Batch size for line-by-line streaming (default: 1)")
     p_xlate.add_argument("-j", "--json", action="store_true", help="Output JSON with translation and metadata")
     p_xlate.add_argument("-f", "--file", type=pathlib.Path, help="Input file (default: stdin)")
     p_condense = sub.add_parser("condense")
-    p_condense.add_argument("--model", default="facebook/bart-large-cnn")
+    p_condense.add_argument(
+        "--model",
+        default="",
+        help="Summarization model (default: configured condense_model)",
+    )
     p_condense.add_argument("-n", "--sentences", type=int, help="Target number of sentences or bullet points")
     p_condense.add_argument("-r", "--ratio", type=float, help="Target length ratio relative to input (0.0 - 1.0)")
     p_condense.add_argument("-b", "--bullets", action="store_true", help="Format output as Markdown bullet points")
     p_condense.add_argument("-M", "--max-tokens", type=int, help="Hard cap on output tokens")
     p_condense.add_argument("files", nargs="*", type=pathlib.Path, help="Files to summarize (default: stdin)")
     p_embed = sub.add_parser("embed")
-    p_embed.add_argument("--model", default="sentence-transformers/all-MiniLM-L6-v2")
+    p_embed.add_argument(
+        "--model",
+        default="",
+        help="Embedding model (default: configured embed_model)",
+    )
     p_embed.add_argument("-l", "--line", action="store_true", help="Emit one embedding per input line")
     p_embed.add_argument("-b", "--binary", action="store_true", help="Output raw little-endian float32 bytes")
     p_embed.add_argument("-N", "--normalize", action="store_true", help="L2-normalize output vectors")
