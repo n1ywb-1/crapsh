@@ -3065,11 +3065,11 @@ def cmd_query(node: Node, args: argparse.Namespace) -> int:
         import os
         
         env = os.environ.copy()
-        env["PATH"] = "/tmp/venv_exask/bin:" + env.get("PATH", "")
         
+        sidecar = pathlib.Path(__file__).resolve().parent / "scripts" / "exask.py"
         try:
             subprocess.run([
-                sys.executable, "/home/jeff/home-lan/crapsh/scripts/exask.py",
+                sys.executable, str(sidecar),
                 "serve",
                 "--host", args.host,
                 "--port", str(args.port),
