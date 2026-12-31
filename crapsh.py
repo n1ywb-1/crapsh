@@ -3219,6 +3219,181 @@ def cmd_tag(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_annotate(node: Node, args: argparse.Namespace) -> int:
+    """Label individual tokens or spans (NER, POS, etc.) in text."""
+    # Read input text
+    texts = []
+    if args.files:
+        for f in args.files:
+            try:
+                content = f.read_text(encoding="utf-8", errors="replace")
+                texts.append(content)
+            except Exception as e:
+                print(f"[annotate] Failed to read {f}: {e}", file=sys.stderr)
+                return 1
+    else:
+        # Read from stdin
+        import sys
+        content = sys.stdin.read()
+        if content:
+            texts.append(content)
+    
+    if not texts:
+        return 0
+    
+    # Load NER model
+    model_name = args.model or "dslim/bert-base-NER"
+    filter_label = args.filter
+    
+    try:
+        import torch
+        from transformers import AutoTokenizer, AutoModelForTokenClassification
+    except ImportError as e:
+        print(f"[annotate] Required dependency not installed: {e}", file=sys.stderr)
+        print("[annotate] Install with: pip install transformers torch", file=sys.stderr)
+        return 1
+    
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_name)
+        model = AutoModelForTokenClassification.from_pretrained(model_name)
+        model.eval()
+    except Exception as e:
+        print(f"[annotate] Failed to load model {model_name}: {e}", file=sys.stderr)
+        return 1
+    
+    # Get label names from model config
+    id2label = model.config.id2label if hasattr(model.config, 'id2label') else {}
+    
+    all_spans = []
+    for text in texts:
+        # Tokenize with offset mapping
+        inputs = tokenizer(
+            text,
+            return_tensors="pt",
+            truncation=True,
+            max_length=512,
+            return_offsets_mapping=True,
+        )
+        offsets = inputs.pop("offset_mapping")[0]
+        
+        with torch.no_grad():
+            outputs = model(**inputs)
+            probs = torch.softmax(outputs.logits, dim=-1)
+            preds = torch.argmax(probs, dim=-1)
+            # scores: get probability for each predicted token
+            scores = probs[0, torch.arange(preds.shape[1]), preds[0]]
+        
+        # Convert token-level predictions to spans
+        current_label = None
+        span_start = None
+        span_score_sum = 0.0
+        span_token_count = 0
+        
+        for i, (pred, score, offset) in enumerate(zip(preds[0].tolist(), scores.tolist(), offsets)):
+            start_offset = int(offset[0].item()) if hasattr(offset[0], 'item') else int(offset[0])
+            end_offset = int(offset[1].item()) if hasattr(offset[1], 'item') else int(offset[1])
+            if start_offset == end_offset:  # Special tokens (CLS, SEP, PAD)
+                continue
+            label = id2label.get(pred, str(pred))
+            score_val = float(score)
+            
+            # BIO scheme handling
+            if label.startswith("B-"):
+                # Begin new entity
+                if current_label is not None:
+                    # Emit previous span
+                    if not filter_label or current_label == filter_label:
+                        all_spans.append({
+                            "start": int(span_start),
+                            "end": int(start_offset),
+                            "token": text[int(span_start):int(start_offset)],
+                            "label": current_label,
+                            "score": float(span_score_sum / span_token_count) if span_token_count > 0 else 0.0,
+                        })
+                current_label = label[2:]  # Remove B- prefix
+                span_start = start_offset
+                span_score_sum = score_val
+                span_token_count = 1
+            elif label.startswith("I-") and current_label == label[2:]:
+                # Continue current entity
+                span_score_sum += score_val
+                span_token_count += 1
+            else:
+                # End current entity (O or different label)
+                if current_label is not None:
+                    if not filter_label or current_label == filter_label:
+                        all_spans.append({
+                            "start": int(span_start),
+                            "end": int(start_offset),
+                            "token": text[int(span_start):int(start_offset)],
+                            "label": current_label,
+                            "score": float(span_score_sum / span_token_count) if span_token_count > 0 else 0.0,
+                        })
+                current_label = None
+                span_start = None
+                span_score_sum = 0.0
+                span_token_count = 0
+        
+        # Emit final span if any
+        if current_label is not None:
+            if not filter_label or current_label == filter_label:
+                end_pos = int(offsets[-1][1].item()) if hasattr(offsets[-1][1], 'item') else int(offsets[-1][1])
+                all_spans.append({
+                    "start": int(span_start),
+                    "end": end_pos,
+                    "token": text[int(span_start):end_pos],
+                    "label": current_label,
+                    "score": float(span_score_sum / span_token_count) if span_token_count > 0 else 0.0,
+                })
+    
+    # Output results
+    if args.json:
+        import json
+        print(json.dumps(all_spans))
+    elif args.inline:
+        # Print text with inline [token/LABEL] tags
+        for text in texts:
+            # Re-tokenize for inline output
+            inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=512, return_offsets_mapping=True)
+            offsets = inputs.pop("offset_mapping")[0]
+            with torch.no_grad():
+                outputs = model(**inputs)
+                probs = torch.softmax(outputs.logits, dim=-1)
+                preds = torch.argmax(probs, dim=-1)
+            
+            output_parts = []
+            last_end = 0
+            for pred, offset in zip(preds[0].tolist(), offsets):
+                if offset[0] == offset[1]:
+                    continue
+                label = id2label.get(pred, str(pred))
+                token_text = text[offset[0]:offset[1]]
+                # Add any text between last token and this token
+                if offset[0] > last_end:
+                    output_parts.append(text[last_end:offset[0]])
+                if label.startswith("B-") or label.startswith("I-"):
+                    entity_label = label[2:]
+                    if not filter_label or entity_label == filter_label:
+                        output_parts.append(f"[{token_text}/{entity_label}]")
+                    else:
+                        output_parts.append(token_text)
+                else:
+                    output_parts.append(token_text)
+                last_end = offset[1]
+            # Add remaining text
+            if last_end < len(text):
+                output_parts.append(text[last_end:])
+            print("".join(output_parts))
+    else:
+        # TSV output: START\tEND\tTOKEN\tLABEL [\tSCORE]
+        for span in all_spans:
+            if args.scores:
+                print(f"{span['start']}\t{span['end']}\t{span['token']}\t{span['label']}\t{span['score']:.4f}")
+            else:
+                print(f"{span['start']}\t{span['end']}\t{span['token']}\t{span['label']}")
+    return 0
+
+
 RISK_CHOICES = (
     "read_only",
     "mutating",
@@ -5042,6 +5217,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_tag.add_argument("-t", "--threshold", type=float, default=0.0, help="Minimum confidence required to match (default: 0.0)")
     p_tag.add_argument("-j", "--json", action="store_true", help="Output newline-delimited JSON objects")
     p_tag.add_argument("files", nargs="*", type=pathlib.Path, help="Files to classify (default: stdin)")
+    p_annotate = sub.add_parser("annotate")
+    p_annotate.add_argument("--model", default="dslim/bert-base-NER")
+    p_annotate.add_argument("-i", "--inline", action="store_true", help="Print text with inline [token/LABEL] tags instead of TSV")
+    p_annotate.add_argument("-f", "--filter", default="", help="Only emit spans matching LABEL")
+    p_annotate.add_argument("-s", "--scores", action="store_true", help="Include confidence score column in TSV output")
+    p_annotate.add_argument("-j", "--json", action="store_true", help="Output JSON array of span objects")
+    p_annotate.add_argument("files", nargs="*", type=pathlib.Path, help="Files to annotate (default: stdin)")
     p_risk = sub.add_parser("risk")
     p_risk.add_argument("--cwd", default=".")
     p_risk.add_argument("--operation", default="")
@@ -5176,6 +5358,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_exask(node, args)
     if args.subcmd == "tag":
         return cmd_tag(node, args)
+    if args.subcmd == "annotate":
+        return cmd_annotate(node, args)
     if args.subcmd == "risk":
         if not args.operation.strip():
             p = build_parser()
