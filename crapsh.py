@@ -259,6 +259,7 @@ def load_config() -> Node:
         "shell_question": os.environ.get("CRAPSH_ASK_MODEL", "").strip(),
         "code_generation": os.environ.get("CRAPSH_GEN_MODEL", "").strip(),
         "code_review": os.environ.get("CRAPSH_REVIEW_MODEL", "").strip(),
+        "fill_in_middle": os.environ.get("CRAPSH_FILL_MODEL", "").strip(),
     }
     menu_max_tokens_raw = os.environ.get(
         "CRAPSH_MENU_MAX_TOKENS",
@@ -581,6 +582,10 @@ def call_ollama_api(
     routing_context: dict[str, typing.Any] | None = None,
     reasoning: bool = False,
     max_tokens: int | None = None,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    stop: list[str] | None = None,
+    seed: int | None = None,
 ) -> str:
     """Call the local Ollama-compatible /api/generate endpoint."""
     hints = routing_hints(node, task, routing_context)
@@ -591,9 +596,13 @@ def call_ollama_api(
         "prompt": prompt,
         "system": system,
         "stream": False,
-        "options": {"temperature": 0.1},
+        "options": {"temperature": temperature, "top_p": top_p},
         "routing_hints": hints,
     }
+    if stop:
+        payload["options"]["stop"] = stop
+    if seed is not None:
+        payload["options"]["seed"] = seed
     if reasoning:
         payload["think"] = True
     if max_tokens is not None:
@@ -733,6 +742,10 @@ def call_openai(
     routing_context: dict[str, typing.Any] | None = None,
     reasoning: bool = False,
     max_tokens: int | None = None,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    stop: list[str] | None = None,
+    seed: int | None = None,
     reasoning_stream: typing.TextIO | None = None,
     on_reasoning: typing.Callable[[str], None] | None = None,
     on_content: typing.Callable[[str], None] | None = None,
@@ -755,9 +768,14 @@ def call_openai(
             {"role": "user", "content": prompt},
         ],
         "stream": False,
-        "temperature": 0.1,
+        "temperature": temperature,
+        "top_p": top_p,
         "routing_hints": hints,
     }
+    if stop:
+        payload["stop"] = stop
+    if seed is not None:
+        payload["seed"] = seed
     callback_stream = on_reasoning is not None or on_content is not None
     if reasoning:
         payload["chat_template_kwargs"] = {"enable_thinking": True}
@@ -945,6 +963,10 @@ def call_local(
     routing_context: dict[str, typing.Any] | None = None,
     reasoning: bool = False,
     max_tokens: int | None = None,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    stop: list[str] | None = None,
+    seed: int | None = None,
     reasoning_stream: typing.TextIO | None = None,
     on_reasoning: typing.Callable[[str], None] | None = None,
     on_content: typing.Callable[[str], None] | None = None,
@@ -969,9 +991,15 @@ def call_local(
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
             ],
+            "temperature": temperature,
+            "top_p": top_p,
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if stop:
+            payload["stop"] = stop
+        if seed is not None:
+            payload["seed"] = seed
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(endpoint, data=data, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=node.timeout) as response:
@@ -997,6 +1025,10 @@ def call_local(
             routing_context=routing_context,
             reasoning=reasoning,
             max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            stop=stop,
+            seed=seed,
         )
     if api_mode == "openai":
         return call_openai(
@@ -1036,6 +1068,10 @@ def call_local(
             routing_context=routing_context,
             reasoning=reasoning,
             max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            stop=stop,
+            seed=seed,
             reasoning_stream=reasoning_stream,
             on_reasoning=on_reasoning,
             on_content=on_content,
@@ -1052,6 +1088,10 @@ def generate_local(
     routing_context: dict[str, typing.Any] | None = None,
     reasoning: bool = False,
     max_tokens: int | None = None,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    stop: list[str] | None = None,
+    seed: int | None = None,
     reasoning_stream: typing.TextIO | None = None,
     on_reasoning: typing.Callable[[str], None] | None = None,
     on_content: typing.Callable[[str], None] | None = None,
@@ -1068,6 +1108,10 @@ def generate_local(
             routing_context=routing_context,
             reasoning=reasoning,
             max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            stop=stop,
+            seed=seed,
             reasoning_stream=reasoning_stream,
             on_reasoning=on_reasoning,
             on_content=on_content,
@@ -4502,6 +4546,11 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
                 "history": getattr(args, "history", ""),
                 "output_tail": getattr(args, "output_tail", ""),
             },
+            max_tokens=args.max_tokens,
+            temperature=args.temp,
+            top_p=args.top_p,
+            stop=args.stop,
+            seed=args.seed,
         )
     except Exception as exc:
         print(
@@ -4545,6 +4594,69 @@ def cmd_gen(node: Node, args: argparse.Namespace) -> int:
         outcome="complete",
         model=node.model,
     )
+    return 0
+
+
+def cmd_fill(node: Node, args: argparse.Namespace) -> int:
+    """Predict missing [MASK] tokens in text from stdin or FILE."""
+    import sys
+    import json
+    
+    # Read input text
+    texts = []
+    if args.files:
+        for f in args.files:
+            try:
+                content = f.read_text(encoding="utf-8", errors="replace")
+                texts.append(content)
+            except Exception as e:
+                print(f"[fill] Failed to read {f}: {e}", file=sys.stderr)
+                return 1
+    else:
+        content = sys.stdin.read()
+        if content:
+            texts.append(content)
+    
+    if not texts:
+        return 0
+    
+    # Join multiple files with double newline
+    full_text = "\n\n".join(texts)
+    
+    mask_token = args.token
+    if mask_token not in full_text:
+        print(f"[fill] No mask token '{mask_token}' found in input", file=sys.stderr)
+        return 1
+    
+    # Use fill-in-middle task with default LLM
+    system = f"You are a fill-in-the-middle completion model. Complete the text by replacing each '{mask_token}' with the most likely continuation. Return only the completed text."
+    prompt = f"Complete the following text by filling in each '{mask_token}':\n\n{full_text}"
+    
+    try:
+        raw, _ = generate_local(
+            node,
+            prompt,
+            system,
+            json_mode=False,
+            task="fill_in_middle",
+            routing_context={},
+            max_tokens=256,
+            temperature=0.3,
+            top_p=0.9,
+            stop=[mask_token],
+        )
+    except Exception as exc:
+        print(f"[fill] Generation failed: {exc}", file=sys.stderr)
+        return 1
+    
+    filled = raw.strip()
+    
+    if args.json:
+        result = [{"input": t, "output": filled, "mask_token": mask_token} for t in texts]
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(filled)
+    
     return 0
 
 
@@ -5695,6 +5807,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--git-status", default="")
     p_gen.add_argument("--history", default="")
     p_gen.add_argument("--output-tail", default="")
+    p_gen.add_argument("-n", "--max-tokens", type=int, default=256, help="Maximum tokens to generate (default: 256)")
+    p_gen.add_argument("-T", "--temp", type=float, default=0.7, help="Sampling temperature (default: 0.7)")
+    p_gen.add_argument("-p", "--top-p", type=float, default=0.9, help="Nucleus sampling threshold (default: 0.9)")
+    p_gen.add_argument("-s", "--stop", action="append", help="Stop generation on STR (repeatable)")
+    p_gen.add_argument("-S", "--seed", type=int, help="RNG seed for reproducible output")
+    p_gen.add_argument("--no-stream", action="store_true", help="Buffer full output before writing to stdout")
+    p_fill = sub.add_parser("fill")
+    p_fill.add_argument("-k", "--top-k", type=int, default=1, help="Show top NUM candidate predictions (default: 1)")
+    p_fill.add_argument("-t", "--token", default="[MASK]", help="Custom mask token string (default: [MASK])")
+    p_fill.add_argument("-s", "--scores", action="store_true", help="Include probabilities (implied when -k > 1)")
+    p_fill.add_argument("-j", "--json", action="store_true", help="Output JSON array of predictions")
+    p_fill.add_argument("files", nargs="*", type=pathlib.Path, help="Files to fill (default: stdin)")
     p_maybe = sub.add_parser("maybe")
     p_maybe.add_argument("--cwd", default=".")
     p_maybe.add_argument("--question", default="")
@@ -5890,6 +6014,8 @@ def main(argv: list[str] | None = None) -> int:
             p = build_parser()
             p.error("gen requires --prompt")
         return cmd_gen(node, args)
+    if args.subcmd == "fill":
+        return cmd_fill(node, args)
     if args.subcmd == "maybe":
         if not args.question.strip():
             p = build_parser()
