@@ -408,6 +408,31 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("unknown command", err.getvalue())
 
+    def test_zsh_wrapper_exists_for_every_command(self) -> None:
+        """Every command in COMMAND_GROUPS must have a zsh wrapper function."""
+        zsh_path = pathlib.Path(__file__).resolve().parent / "crapsh.zsh"
+        self.assertTrue(zsh_path.is_file(), f"{zsh_path} missing")
+        zsh_content = zsh_path.read_text(encoding="utf-8")
+        documented = {
+            name
+            for _, commands in crapsh.COMMAND_GROUPS
+            for name, _ in commands
+        }
+        # Each command should be defined as a zsh function: cmd() {
+        missing = []
+        for name in sorted(documented):
+            # Match function definition like "name() {" or "name () {"
+            if not re.search(
+                rf"^(?:function\s+)?{re.escape(name)}\s*\(\s*\)\s*\{{",
+                zsh_content,
+                flags=re.MULTILINE,
+            ):
+                missing.append(name)
+        self.assertFalse(
+            missing,
+            f"Missing zsh wrapper functions for commands: {missing}",
+        )
+
     def test_summarize_payload_is_bounded(self) -> None:
         long_text = "x" * 200000
         bounded = crapsh.bound_summary_prompt(long_text)

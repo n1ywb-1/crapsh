@@ -2074,6 +2074,195 @@ _crapsh_context_precmd() {
   _crapsh_context_refresh
 }
 
+help() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" help "${args[@]}"
+}
+
+tag() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" tag "${args[@]}"
+}
+
+annotate() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" annotate "${args[@]}"
+}
+
+tqa() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" tqa "${args[@]}"
+}
+
+classify() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" classify "${args[@]}"
+}
+
+xlate() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" xlate "${args[@]}"
+}
+
+condense() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" condense "${args[@]}"
+}
+
+embed() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" embed "${args[@]}"
+}
+
+sim() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" sim "${args[@]}"
+}
+
+rerank() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" rerank "${args[@]}"
+}
+
+query() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" query "${args[@]}"
+}
+
+context() {
+  python3 "$CRAPSH_PY" context "$@"
+}
+
+warm() {
+  python3 "$CRAPSH_PY" warm "$@"
+}
+
+models() {
+  python3 "$CRAPSH_PY" models "$@"
+}
+
+fix() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" fix "${args[@]}"
+}
+
+complete() {
+  python3 "$CRAPSH_PY" complete "$@"
+}
+
+fill() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" fill "${args[@]}"
+}
+
+plan-sh() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" plan-sh "${args[@]}"
+}
+
+planedit() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" planedit "${args[@]}"
+}
+
+planline() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" planline "${args[@]}"
+}
+
+tui() {
+  _crapsh_tui_widget "$@"
+}
+
+# Autopilot wrappers
+autopilot-run() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" autopilot-run "${args[@]}"
+}
+
+autopilot-next() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" autopilot-next "${args[@]}"
+}
+
+autopilot-allow() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" autopilot-allow "${args[@]}"
+}
+
+autopilot-backup() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" autopilot-backup "${args[@]}"
+}
+
+autopilot-report() {
+  local -a args=()
+  if (( $# > 0 )); then
+    args+=("$@")
+  fi
+  python3 "$CRAPSH_PY" autopilot-report "${args[@]}"
+}
+
 # Prepend _crapsh_precmd so $? is captured before prompt themes run
 precmd_functions=(_crapsh_precmd ${precmd_functions:#_crapsh_precmd})
 precmd_functions=(${precmd_functions:#_crapsh_context_precmd} _crapsh_context_precmd)
