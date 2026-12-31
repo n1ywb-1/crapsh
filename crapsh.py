@@ -285,7 +285,8 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             ("change-review", "Review staged/working/commit changes"),
             ("qa", "Run local quality checks over files"),
-            ("plan", "Open the shell-plan editor"),
+            ("plan", "3-stage plan: requirements -> spec -> plan"),
+            ("plan-sh", "Generate next shell actions (legacy)"),
             ("planedit", "Edit a plan from structured input"),
             ("planline", "Translate one plan line into a command"),
             ("risk", "Classify an operation's risk level"),
@@ -5420,7 +5421,7 @@ def cmd_translate_plan_line(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_plan(node: Node, args: argparse.Namespace) -> int:
+
     digest = ""
     if LAST_DIGEST.exists():
         digest = LAST_DIGEST.read_text(
@@ -5515,6 +5516,154 @@ def cmd_plan(node: Node, args: argparse.Namespace) -> int:
         model=node.model,
     )
     return 0
+
+
+def cmd_plan(node: Node, args: argparse.Namespace) -> int:
+    """New 3-stage plan command: create/open .crapsh/plans/<slug>/ and launch crapvim."""
+    cwd = pathlib.Path(args.cwd).resolve()
+    plan_dir = cwd / ".crapsh" / "plans" / args.slug
+    plan_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+
+    state_file = plan_dir / "state.json"
+    req_file = plan_dir / "01-requirements.md"
+
+    # If stdin is piped or --stdin-file provided, write to 01-requirements.md
+    stdin_content = ""
+    if not sys.stdin.isatty():
+        stdin_content = sys.stdin.read()
+    elif args.stdin_file:
+        stdin_content = args.stdin_file.read_text(encoding="utf-8")
+
+    if stdin_content:
+        # Write as initial draft
+        lines = stdin_content.strip().splitlines()
+        if not lines or not lines[0].startswith("#"):
+            lines = ["# Requirements draft", ""] + lines
+        req_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Initialize state.json if missing
+    if not state_file.exists():
+        import json
+        state = {
+            "slug": args.slug,
+            "active_stage": "requirements",
+            "stages": {
+                "requirements": {"file": "01-requirements.md", "input_sha256": None, "output_sha256": None, "gate": "pending"},
+                "spec": {"file": "02-spec.md", "input_sha256": None, "output_sha256": None, "gate": "pending"},
+                "plan": {"file": "03-plan.md", "input_sha256": None, "output_sha256": None, "gate": "pending"},
+            },
+        }
+        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    # Launch crapvim in planning mode
+    nvim = shutil.which("nvim")
+    if not nvim:
+        print("[crapsh] Neovim not found in PATH", file=sys.stderr)
+        return 1
+
+    # Use the vibe-plan module
+    init_lua = f"lua require('vibe-plan').open('{plan_dir}')"
+    result = subprocess.run([nvim, "-c", init_lua], cwd=cwd, check=False)
+    return result.returncode
+
+
+def cmd_plan_sh(node: Node, args: argparse.Namespace) -> int:
+    """Old plan command (renamed to plan-sh): generate next shell actions."""
+    digest = ""
+    if LAST_DIGEST.exists():
+        digest = LAST_DIGEST.read_text(
+            encoding="utf-8",
+            errors="replace",
+        )[:1500]
+    request = str(getattr(args, "request", "")).strip()
+    system = (
+        "You are a concise Unix shell planner. Return ONLY JSON: "
+        '{"actions": [{"label": "short label", "cmd": "shell command"}]}. '
+        "Include at most 3 likely next actions, with no duplicates, fences, "
+        "prose, or explanatory fields. Keep each label to four words or fewer "
+        "and each command to 120 characters or fewer. Prefer cwd-relative "
+        "commands and do not include temporary-path experiments."
+    )
+    if request:
+        system += (
+            " The active request is primary: translate that concise command "
+            "intent into one to three directly useful shell commands. Use the "
+            "history and output only as supporting context. Do not turn "
+            "ignore, list, show, inspect, or status requests into deletion "
+            "commands; prefer safe configuration or read-only commands. "
+            "Resolve ambiguous scope to the current repository/cwd and never "
+            "choose global or system-wide options unless explicitly requested."
+            " For `.gitignore` requests, append narrowly scoped entries to "
+            "the current repository `.gitignore`; never replace the file with "
+            "`>` or emit a multiline file-content block as a command. If the "
+            "request contains `gitignore` or `git ignore`, prefer short "
+            "`grep -qxF` plus `printf` append commands that avoid duplicate "
+            "entries."
+        )
+    history = str(getattr(args, "history", "")).strip() or "(none)"
+    output_tail = str(getattr(args, "output_tail", "")).strip() or "(none)"
+    prompt = (
+        f"active_request: {request or '(none)'}\n"
+        f"cwd: {args.cwd}\n"
+        f"last_cmd: {args.last_cmd}\n"
+        f"exit_code: {args.exit_code}\n"
+        f"git_status: {args.git_status}\n"
+        f"history:\n{history}\n"
+        f"last_output_tail:\n{output_tail}\n"
+        f"last_digest:\n{digest}"
+    )
+    prompt = append_retrieved_memory(
+        prompt,
+        request or "next shell actions",
+        args.cwd,
+    )
+    try:
+        raw, node_name = generate_local(
+            node,
+            prompt,
+            system,
+            json_mode=True,
+            task="next_actions",
+            routing_context={
+                "request": request,
+                "cwd": args.cwd,
+                "last_exit_code": args.exit_code,
+                "history": history,
+                "output_tail": output_tail,
+                "git_status": args.git_status,
+            },
+        )
+        parsed = parse_json_object(raw)
+        actions = clean_menu_candidates(parsed.get("actions", []))
+    except Exception as exc:
+        print(
+            json.dumps(
+                {
+                    "node": "none",
+                    "actions": [],
+                    "reason": str(exc),
+                }
+            )
+        )
+        return 1
+
+    print(json.dumps({"node": node_name, "actions": actions}))
+    capture_memory(
+        source="crapsh",
+        feature="plan",
+        kind="outcome",
+        workspace=args.cwd,
+        summary=(
+            f"Planned next actions for: {request or 'recent shell state'}. "
+            f"Candidate_count={len(actions)}."
+        ),
+        tags=("plan", "shell"),
+        files=(),
+        outcome="complete",
+        model=node.model,
+    )
+    return 0
+
 
 
 def cmd_tui(node: Node, args: argparse.Namespace) -> int:
@@ -6060,15 +6209,30 @@ def build_parser() -> argparse.ArgumentParser:
         default="/usr/local/sbin/ikllamalifecycle",
     )
 
-    for name in ("plan", "tui"):
-        p = sub.add_parser(name)
-        p.add_argument("--cwd", default=".")
-        p.add_argument("--request", default="")
-        p.add_argument("--last-cmd", default="")
-        p.add_argument("--exit-code", type=int, default=0)
-        p.add_argument("--git-status", default="")
-        p.add_argument("--history", default="")
-        p.add_argument("--output-tail", default="")
+    # New 3-stage plan command (replaces old plan)
+    p_plan = sub.add_parser("plan")
+    p_plan.add_argument("slug", help="Plan slug/name (directory under .crapsh/plans/)")
+    p_plan.add_argument("--cwd", default=".")
+    p_plan.add_argument("--stdin-file", type=pathlib.Path, help="Optional file to seed 01-requirements.md")
+
+    # Old plan command renamed to plan-sh
+    p_plan_sh = sub.add_parser("plan-sh")
+    p_plan_sh.add_argument("--cwd", default=".")
+    p_plan_sh.add_argument("--request", default="")
+    p_plan_sh.add_argument("--last-cmd", default="")
+    p_plan_sh.add_argument("--exit-code", type=int, default=0)
+    p_plan_sh.add_argument("--git-status", default="")
+    p_plan_sh.add_argument("--history", default="")
+    p_plan_sh.add_argument("--output-tail", default="")
+
+    p_tui = sub.add_parser("tui")
+    p_tui.add_argument("--cwd", default=".")
+    p_tui.add_argument("--request", default="")
+    p_tui.add_argument("--last-cmd", default="")
+    p_tui.add_argument("--exit-code", type=int, default=0)
+    p_tui.add_argument("--git-status", default="")
+    p_tui.add_argument("--history", default="")
+    p_tui.add_argument("--output-tail", default="")
     p_ask = sub.add_parser("ask")
     p_ask.add_argument("--cwd", default=".")
     p_ask.add_argument("--question", default="")

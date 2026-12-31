@@ -1368,7 +1368,7 @@ class TestCrapshUnit(unittest.TestCase):
             )
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = crapsh.cmd_plan(node, args)
+                rc = crapsh.cmd_plan_sh(node, args)
         finally:
             server.shutdown()
             server.server_close()
@@ -1398,7 +1398,7 @@ class TestCrapshUnit(unittest.TestCase):
             )
             buffer = io.StringIO()
             with redirect_stdout(buffer):
-                rc = crapsh.cmd_plan(node, args)
+                rc = crapsh.cmd_plan_sh(node, args)
         finally:
             server.shutdown()
             server.server_close()
