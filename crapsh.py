@@ -3504,6 +3504,110 @@ def cmd_tqa(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_classify(node: Node, args: argparse.Namespace) -> int:
+    """Score stdin against arbitrary candidate LABELs using NLI."""
+    labels = args.labels
+    if not labels:
+        print("[classify] at least one label is required", file=sys.stderr)
+        return 1
+
+    # Read input text
+    texts = []
+    if args.file:
+        try:
+            content = args.file.read_text(encoding="utf-8", errors="replace")
+            if args.line:
+                texts = content.splitlines()
+            else:
+                texts = [content]
+        except Exception as e:
+            print(f"[classify] Failed to read file: {e}", file=sys.stderr)
+            return 1
+    else:
+        import sys
+        content = sys.stdin.read()
+        if args.line:
+            texts = content.splitlines()
+        else:
+            texts = [content] if content else []
+
+    if not texts:
+        return 0
+
+    # Load NLI model
+    model_name = args.model or "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
+
+    try:
+        import torch
+        from transformers import AutoTokenizer, AutoModelForSequenceClassification
+    except ImportError as e:
+        print(f"[classify] Required dependency not installed: {e}", file=sys.stderr)
+        print("[classify] Install with: pip install transformers torch", file=sys.stderr)
+        return 1
+
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_name)
+        model = AutoModelForSequenceClassification.from_pretrained(model_name)
+        model.eval()
+    except Exception as e:
+        print(f"[classify] Failed to load model {model_name}: {e}", file=sys.stderr)
+        return 1
+
+    # Get label names from model config
+    id2label = model.config.id2label if hasattr(model.config, 'id2label') else {}
+
+    # NLI: premise = text, hypothesis = "This text is about {label}"
+    for text in texts:
+        scores = {}
+        for label in labels:
+            hypothesis = f"This text is about {label}."
+            inputs = tokenizer(text, hypothesis, return_tensors="pt", truncation=True, max_length=512)
+            with torch.no_grad():
+                outputs = model(**inputs)
+                logits = outputs.logits
+
+            # For MNLI: 0=contradiction, 1=neutral, 2=entailment
+            probs = torch.softmax(logits, dim=-1)[0]
+            entailment_score = probs[2].item()  # entailment class
+            scores[label] = entailment_score
+
+        # Sort by score descending
+        sorted_labels = sorted(scores.items(), key=lambda x: -x[1])
+
+        if args.multi_label:
+            # Sigmoid-style: each label independent
+            pass  # already independent scores
+        else:
+            # Softmax-style: normalize across labels
+            total = sum(scores.values())
+            if total > 0:
+                scores = {k: v / total for k, v in scores.items()}
+                sorted_labels = sorted(scores.items(), key=lambda x: -x[1])
+
+        if args.json:
+            import json
+            out = {}
+            if args.all:
+                out = {label: float(score) for label, score in sorted_labels}
+            else:
+                out = {sorted_labels[0][0]: float(sorted_labels[0][1])}
+            print(json.dumps(out))
+        else:
+            if args.all:
+                for label, score in sorted_labels:
+                    if args.scores:
+                        print(f"{score:.4f} {label}")
+                    else:
+                        print(label)
+            else:
+                top_label, top_score = sorted_labels[0]
+                if args.scores:
+                    print(f"{top_score:.4f} {top_label}")
+                else:
+                    print(top_label)
+    return 0
+
+
 RISK_CHOICES = (
     "read_only",
     "mutating",
@@ -5342,6 +5446,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_tqa.add_argument("-j", "--json", action="store_true", help="Output structured JSON with answer and coordinates")
     p_tqa.add_argument("query", help="Natural language question")
     p_tqa.add_argument("file", nargs="?", type=pathlib.Path, help="Input file (default: stdin)")
+    p_classify = sub.add_parser("classify")
+    p_classify.add_argument("--model", default="facebook/bart-large-mnli")
+    p_classify.add_argument("-a", "--all", action="store_true", help="Print all labels sorted by descending score")
+    p_classify.add_argument("-M", "--multi-label", action="store_true", help="Treat labels as independent (sigmoid instead of softmax)")
+    p_classify.add_argument("-s", "--scores", action="store_true", help="Include numeric probability scores")
+    p_classify.add_argument("-l", "--line", action="store_true", help="Classify each line independently")
+    p_classify.add_argument("-j", "--json", action="store_true", help="Output JSON object mapping labels to scores")
+    p_classify.add_argument("labels", nargs="*", help="Candidate labels to score against")
+    p_classify.add_argument("-f", "--file", type=pathlib.Path, help="Input file (default: stdin)")
     p_risk = sub.add_parser("risk")
     p_risk.add_argument("--cwd", default=".")
     p_risk.add_argument("--operation", default="")
@@ -5480,7 +5593,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_annotate(node, args)
     if args.subcmd == "tqa":
         return cmd_tqa(node, args)
-        return cmd_annotate(node, args)
+    if args.subcmd == "classify":
+        return cmd_classify(node, args)
     if args.subcmd == "risk":
         if not args.operation.strip():
             p = build_parser()
