@@ -4660,6 +4660,73 @@ def cmd_fill(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sim(node: Node, args: argparse.Namespace) -> int:
+    """Compute semantic cosine similarity between texts."""
+    import sys
+    import json
+    
+    try:
+        import torch
+        from sentence_transformers import SentenceTransformer
+    except ImportError as e:
+        print(f"[sim] Required dependency not installed: {e}", file=sys.stderr)
+        print("[sim] Install with: pip install sentence-transformers torch", file=sys.stderr)
+        return 1
+    
+    model_name = args.model or "sentence-transformers/all-MiniLM-L6-v2"
+    
+    try:
+        model = SentenceTransformer(model_name)
+    except Exception as e:
+        print(f"[sim] Failed to load model {model_name}: {e}", file=sys.stderr)
+        return 1
+    
+    delimiter = args.delimiter
+    if delimiter == "\\t":
+        delimiter = "\t"
+    
+    threshold = args.threshold if args.threshold is not None else -1.0
+    
+    # Pipe mode: score each stdin line against --query
+    if args.query:
+        query_text = args.query
+        query_emb = model.encode([query_text], convert_to_tensor=True, show_progress_bar=False)
+        
+        for line in sys.stdin:
+            line = line.rstrip("\n\r")
+            if not line:
+                continue
+            
+            cand_emb = model.encode([line], convert_to_tensor=True, show_progress_bar=False)
+            
+            # Cosine similarity
+            sim = torch.nn.functional.cosine_similarity(query_emb, cand_emb, dim=1).item()
+            
+            if sim >= threshold:
+                print(f"{sim:.6f}{delimiter}{line}")
+        return 0
+    
+    # Direct mode: compare text_a and text_b (or stdin)
+    text_a = args.text_a
+    if not text_a:
+        print("[sim] TEXT_A required when not using --query", file=sys.stderr)
+        return 1
+    
+    text_b = args.text_b
+    if not text_b:
+        text_b = sys.stdin.read().strip()
+        if not text_b:
+            print("[sim] TEXT_B required (or pipe to stdin)", file=sys.stderr)
+            return 1
+    
+    emb_a = model.encode([text_a], convert_to_tensor=True, show_progress_bar=False)
+    emb_b = model.encode([text_b], convert_to_tensor=True, show_progress_bar=False)
+    
+    sim = torch.nn.functional.cosine_similarity(emb_a, emb_b, dim=1).item()
+    print(f"{sim:.6f}")
+    return 0
+
+
 def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
     """Review one bounded staged/working diff or named file set."""
     stream_mode = bool(getattr(args, "stream", False))
@@ -5819,6 +5886,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_fill.add_argument("-s", "--scores", action="store_true", help="Include probabilities (implied when -k > 1)")
     p_fill.add_argument("-j", "--json", action="store_true", help="Output JSON array of predictions")
     p_fill.add_argument("files", nargs="*", type=pathlib.Path, help="Files to fill (default: stdin)")
+    p_sim = sub.add_parser("sim")
+    p_sim.add_argument("--model", default="sentence-transformers/all-MiniLM-L6-v2")
+    p_sim.add_argument("-q", "--query", help="Score each line from stdin against TEXT")
+    p_sim.add_argument("-t", "--threshold", type=float, help="Only print lines with similarity >= FLOAT")
+    p_sim.add_argument("-d", "--delimiter", default="\t", help="Output delimiter between score and line (default: TAB)")
+    p_sim.add_argument("text_a", nargs="?", help="First text to compare")
+    p_sim.add_argument("text_b", nargs="?", help="Second text to compare (default: stdin)")
     p_maybe = sub.add_parser("maybe")
     p_maybe.add_argument("--cwd", default=".")
     p_maybe.add_argument("--question", default="")
@@ -6016,6 +6090,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_gen(node, args)
     if args.subcmd == "fill":
         return cmd_fill(node, args)
+    if args.subcmd == "sim":
+        return cmd_sim(node, args)
     if args.subcmd == "maybe":
         if not args.question.strip():
             p = build_parser()
