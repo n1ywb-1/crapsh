@@ -35,6 +35,16 @@ BUILT_IN = {
     "ask_model": "",
     "gen_model": "",
     "review_model": "",
+    "tag_model": "",
+    "annotate_model": "",
+    "tqa_model": "",
+    "classify_model": "",
+    "xlate_model": "",
+    "condense_model": "",
+    "embed_model": "",
+    "sim_model": "",
+    "rerank_model": "",
+    "query_model": "",
     "system1_url": "http://127.0.0.1:8083",
     "system1_model": "",
     "plugin": str(PLUGIN),
@@ -104,6 +114,16 @@ class LauncherSettings:
     ask_model: str
     gen_model: str
     review_model: str
+    tag_model: str
+    annotate_model: str
+    tqa_model: str
+    classify_model: str
+    xlate_model: str
+    condense_model: str
+    embed_model: str
+    sim_model: str
+    rerank_model: str
+    query_model: str
     system1_url: str
     system1_model: str
     plugin: Path
@@ -195,18 +215,12 @@ def _effective(
         if value:
             return value
     value = BUILT_IN[key].strip()
+    # Keys with an empty built-in default are optional; summarize_model and
+    # the two routing URLs default to a value but may be blanked to disable
+    # that feature or route.
     optional_empty = {
-        "completion_model",
-        "plan_model",
-        "summarize_model",
-        "fix_model",
-        "ask_model",
-        "gen_model",
-        "review_model",
-        "system1_model",
-        "summarize_url",
-        "system1_url",
-    }
+        name for name, default in BUILT_IN.items() if not default
+    } | {"summarize_model", "summarize_url", "system1_url"}
     if key in optional_empty:
         return value
     if not value:
@@ -316,6 +330,66 @@ def load_settings(
         "CRAPSH_REVIEW_MODEL",
         getattr(parsed, "review_model", None),
         _effective(parser, "review_model"),
+    ).strip()
+    tag_model = _environment_override(
+        environment,
+        "CRAPSH_TAG_MODEL",
+        getattr(parsed, "tag_model", None),
+        _effective(parser, "tag_model"),
+    ).strip()
+    annotate_model = _environment_override(
+        environment,
+        "CRAPSH_ANNOTATE_MODEL",
+        getattr(parsed, "annotate_model", None),
+        _effective(parser, "annotate_model"),
+    ).strip()
+    tqa_model = _environment_override(
+        environment,
+        "CRAPSH_TQA_MODEL",
+        getattr(parsed, "tqa_model", None),
+        _effective(parser, "tqa_model"),
+    ).strip()
+    classify_model = _environment_override(
+        environment,
+        "CRAPSH_CLASSIFY_MODEL",
+        getattr(parsed, "classify_model", None),
+        _effective(parser, "classify_model"),
+    ).strip()
+    xlate_model = _environment_override(
+        environment,
+        "CRAPSH_XLATE_MODEL",
+        getattr(parsed, "xlate_model", None),
+        _effective(parser, "xlate_model"),
+    ).strip()
+    condense_model = _environment_override(
+        environment,
+        "CRAPSH_CONDENSE_MODEL",
+        getattr(parsed, "condense_model", None),
+        _effective(parser, "condense_model"),
+    ).strip()
+    embed_model = _environment_override(
+        environment,
+        "CRAPSH_EMBED_MODEL",
+        getattr(parsed, "embed_model", None),
+        _effective(parser, "embed_model"),
+    ).strip()
+    sim_model = _environment_override(
+        environment,
+        "CRAPSH_SIM_MODEL",
+        getattr(parsed, "sim_model", None),
+        _effective(parser, "sim_model"),
+    ).strip()
+    rerank_model = _environment_override(
+        environment,
+        "CRAPSH_RERANK_MODEL",
+        getattr(parsed, "rerank_model", None),
+        _effective(parser, "rerank_model"),
+    ).strip()
+    query_model = _environment_override(
+        environment,
+        "CRAPSH_QUERY_MODEL",
+        getattr(parsed, "query_model", None),
+        _effective(parser, "query_model"),
     ).strip()
     system1_url = _environment_override(
         environment,
@@ -752,6 +826,16 @@ def load_settings(
         ask_model=ask_model,
         gen_model=gen_model,
         review_model=review_model,
+        tag_model=tag_model,
+        annotate_model=annotate_model,
+        tqa_model=tqa_model,
+        classify_model=classify_model,
+        xlate_model=xlate_model,
+        condense_model=condense_model,
+        embed_model=embed_model,
+        sim_model=sim_model,
+        rerank_model=rerank_model,
+        query_model=query_model,
         system1_url=system1_url,
         system1_model=system1_model,
         plugin=plugin,
@@ -842,6 +926,16 @@ def build_environment(
             ask_model=_effective(parser, "ask_model"),
             gen_model=_effective(parser, "gen_model"),
             review_model=_effective(parser, "review_model"),
+            tag_model=_effective(parser, "tag_model"),
+            annotate_model=_effective(parser, "annotate_model"),
+            tqa_model=_effective(parser, "tqa_model"),
+            classify_model=_effective(parser, "classify_model"),
+            xlate_model=_effective(parser, "xlate_model"),
+            condense_model=_effective(parser, "condense_model"),
+            embed_model=_effective(parser, "embed_model"),
+            sim_model=_effective(parser, "sim_model"),
+            rerank_model=_effective(parser, "rerank_model"),
+            query_model=_effective(parser, "query_model"),
             system1_url=_effective(parser, "system1_url"),
             system1_model=_effective(parser, "system1_model"),
             plugin=Path(_effective(parser, "plugin")).expanduser().resolve(),
@@ -949,6 +1043,16 @@ def build_environment(
             "CRAPSH_ASK_MODEL": settings.ask_model,
             "CRAPSH_GEN_MODEL": settings.gen_model,
             "CRAPSH_REVIEW_MODEL": settings.review_model,
+            "CRAPSH_TAG_MODEL": settings.tag_model,
+            "CRAPSH_ANNOTATE_MODEL": settings.annotate_model,
+            "CRAPSH_TQA_MODEL": settings.tqa_model,
+            "CRAPSH_CLASSIFY_MODEL": settings.classify_model,
+            "CRAPSH_XLATE_MODEL": settings.xlate_model,
+            "CRAPSH_CONDENSE_MODEL": settings.condense_model,
+            "CRAPSH_EMBED_MODEL": settings.embed_model,
+            "CRAPSH_SIM_MODEL": settings.sim_model,
+            "CRAPSH_RERANK_MODEL": settings.rerank_model,
+            "CRAPSH_QUERY_MODEL": settings.query_model,
             "CRAPSH_SYSTEM1_URL": settings.system1_url,
             "CRAPSH_SYSTEM1_MODEL": settings.system1_model,
             "CRAPSH_TUI_KEY": settings.tui_key,
@@ -1072,6 +1176,16 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--ask-model")
     parser.add_argument("--gen-model")
     parser.add_argument("--review-model")
+    parser.add_argument("--tag-model")
+    parser.add_argument("--annotate-model")
+    parser.add_argument("--tqa-model")
+    parser.add_argument("--classify-model")
+    parser.add_argument("--xlate-model")
+    parser.add_argument("--condense-model")
+    parser.add_argument("--embed-model")
+    parser.add_argument("--sim-model")
+    parser.add_argument("--rerank-model")
+    parser.add_argument("--query-model")
     parser.add_argument("--system1-url")
     parser.add_argument("--system1-model")
     parser.add_argument("--py", type=Path)

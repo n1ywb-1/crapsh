@@ -370,6 +370,44 @@ class TestCrapshUnit(unittest.TestCase):
                         + ", ".join(violations)
                     )
 
+    def test_help_lists_every_command(self) -> None:
+        parser = crapsh.build_parser()
+        subparsers = next(
+            action
+            for action in parser._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )
+        documented = {
+            name
+            for _, commands in crapsh.COMMAND_GROUPS
+            for name, _ in commands
+        }
+        expected = set(subparsers.choices) - {"help"}
+        self.assertEqual(documented, expected)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = crapsh.cmd_help(argparse.Namespace(topic=""))
+        self.assertEqual(rc, 0)
+        output = buf.getvalue()
+        for name in sorted(expected):
+            self.assertIn(name, output)
+
+    def test_help_topic_prints_command_usage(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = crapsh.cmd_help(argparse.Namespace(topic="gen"))
+        self.assertEqual(rc, 0)
+        output = buf.getvalue()
+        self.assertIn("usage:", output)
+        self.assertIn("--max-tokens", output)
+
+    def test_help_unknown_topic_returns_error(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = crapsh.cmd_help(argparse.Namespace(topic="bogus"))
+        self.assertEqual(rc, 2)
+        self.assertIn("unknown command", err.getvalue())
+
     def test_summarize_payload_is_bounded(self) -> None:
         long_text = "x" * 200000
         bounded = crapsh.bound_summary_prompt(long_text)
@@ -831,6 +869,85 @@ class TestCrapshUnit(unittest.TestCase):
         ):
             endpoint = crapsh.load_config()
         self.assertEqual(endpoint.model, "custom-gemini-model")
+
+    def test_media_model_defaults_are_documented_builtins(self) -> None:
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["tag"],
+            "distilbert-base-uncased-finetuned-sst-2-english",
+        )
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["annotate"],
+            "dslim/bert-base-NER",
+        )
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["classify"],
+            "facebook/bart-large-mnli",
+        )
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["xlate"],
+            "facebook/nllb-200-distilled-600M",
+        )
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["condense"],
+            "facebook/bart-large-cnn",
+        )
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["embed"],
+            "sentence-transformers/all-MiniLM-L6-v2",
+        )
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["sim"],
+            "sentence-transformers/all-MiniLM-L6-v2",
+        )
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["rerank"],
+            "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        )
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["query"],
+            "deepset/minilm-uncased-squad2",
+        )
+        self.assertEqual(
+            crapsh.MEDIA_MODEL_DEFAULTS["tqa"],
+            "google/tapas-base-finetuned-wtq",
+        )
+
+    def test_load_config_reads_media_model_overrides(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CRAPSH_TAG_MODEL": "custom-tag-model",
+                "CRAPSH_EMBED_MODEL": "custom-embed-model",
+            },
+            clear=True,
+        ):
+            endpoint = crapsh.load_config()
+        self.assertEqual(endpoint.media_models["tag"], "custom-tag-model")
+        self.assertEqual(
+            endpoint.media_models["embed"],
+            "custom-embed-model",
+        )
+
+    def test_media_model_for_prefers_explicit_override(self) -> None:
+        node = crapsh.Node(
+            "lemur",
+            "http://127.0.0.1:8080",
+            "qwen4-swift-iq4-xs",
+            300.0,
+            media_models={"tag": "configured-tag-model"},
+        )
+        self.assertEqual(
+            crapsh.media_model_for(node, "tag", "cli-model"),
+            "cli-model",
+        )
+        self.assertEqual(
+            crapsh.media_model_for(node, "tag", None),
+            "configured-tag-model",
+        )
+        self.assertEqual(
+            crapsh.media_model_for(node, "embed", None),
+            crapsh.MEDIA_MODEL_DEFAULTS["embed"],
+        )
 
     def test_call_local_google_mode_request(self) -> None:
         node = crapsh.Node(
@@ -1330,7 +1447,9 @@ class TestCrapshUnit(unittest.TestCase):
                 output_tail="fatal: no upstream",
             )
             buf = io.StringIO()
-            with redirect_stdout(buf):
+            with mock.patch("sys.stdin", io.StringIO("")), redirect_stdout(
+                buf
+            ):
                 rc = crapsh.cmd_ask(node, args)
         finally:
             server.shutdown()
@@ -2014,7 +2133,9 @@ class TestCrapshUnit(unittest.TestCase):
                 stdin_file=None,
             )
             buf = io.StringIO()
-            with redirect_stdout(buf):
+            with mock.patch("sys.stdin", io.StringIO("")), redirect_stdout(
+                buf
+            ):
                 rc = crapsh.cmd_gen(node, args)
         self.assertEqual(rc, 0)
         self.assertEqual(
@@ -2392,7 +2513,9 @@ class TestCrapshUnit(unittest.TestCase):
             mock.patch("crapsh.capture_memory"),
         ):
             buf = io.StringIO()
-            with redirect_stdout(buf):
+            with mock.patch("sys.stdin", io.StringIO("")), redirect_stdout(
+                buf
+            ):
                 rc = crapsh.cmd_change_review(node, args)
         self.assertEqual(rc, 0)
         data = json.loads(buf.getvalue())
@@ -2408,7 +2531,9 @@ class TestCrapshUnit(unittest.TestCase):
                 stdin_file=None,
             )
             buf = io.StringIO()
-            with redirect_stdout(buf):
+            with mock.patch("sys.stdin", io.StringIO("")), redirect_stdout(
+                buf
+            ):
                 rc = crapsh.cmd_qa(
                     crapsh.Node(
                         "lemur",
@@ -2490,7 +2615,9 @@ class TestCrapshUnit(unittest.TestCase):
                         history="git status",
                         output_tail="",
                     )
-                    with redirect_stdout(io.StringIO()):
+                    with mock.patch(
+                        "sys.stdin", io.StringIO("")
+                    ), redirect_stdout(io.StringIO()):
                         self.assertEqual(crapsh.cmd_ask(node, args), 0)
             finally:
                 server.shutdown()
@@ -3330,6 +3457,22 @@ class TestCrapshUnit(unittest.TestCase):
         self.assertEqual(env["CRAPSH_MENU_MAX_TOKENS"], "512")
         self.assertEqual(env["CRAPSH_WARM_ON_START"], "1")
         self.assertEqual(env["CRAPSH_WARM_TIMEOUT"], "30")
+
+    def test_media_model_settings_flow_through_launcher(self) -> None:
+        profile = (
+            pathlib.Path(__file__).with_name("profiles")
+            / "media-models.ini"
+        )
+        settings = start_crapsh.load_settings(
+            start_crapsh.parse_arguments(["--config", str(profile)]),
+            {},
+        )
+        self.assertEqual(settings.tag_model, "custom-tag")
+        self.assertEqual(settings.embed_model, "custom-embed")
+        environment = start_crapsh.build_environment({}, settings)
+        self.assertEqual(environment["CRAPSH_TAG_MODEL"], "custom-tag")
+        self.assertEqual(environment["CRAPSH_EMBED_MODEL"], "custom-embed")
+        self.assertEqual(environment["CRAPSH_QUERY_MODEL"], "")
 
     def test_all_automatics_profile_enables_non_autopilot_features(
         self,

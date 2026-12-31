@@ -804,7 +804,10 @@ class TestMemoryCli(unittest.TestCase):
                 mock.patch("crapsh.capture_memory") as capture,
             ):
                 output = io.StringIO()
-                with redirect_stdout(output):
+                with (
+                    redirect_stdout(output),
+                    mock.patch("sys.stdin", io.StringIO("")),
+                ):
                     rc = crapsh.cmd_ask(node, args)
         self.assertEqual(rc, 0)
         capture.assert_called_once()
@@ -919,7 +922,10 @@ class TestMemoryCli(unittest.TestCase):
             ) as generate,
             mock.patch("crapsh.capture_memory"),
         ):
-            with redirect_stdout(io.StringIO()):
+            with (
+                redirect_stdout(io.StringIO()),
+                mock.patch("sys.stdin", io.StringIO("")),
+            ):
                 rc = crapsh.cmd_ask(node, args)
         self.assertEqual(rc, 0)
         prompt = generate.call_args.args[1]
