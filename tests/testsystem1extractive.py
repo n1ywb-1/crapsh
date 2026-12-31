@@ -66,6 +66,9 @@ class TestExtractSpan(unittest.TestCase):
         context = "the quick brown fox"
         spans = _word_spans(context)
         self.assertEqual(len(spans), 4)
+        # Best (i, j) with i <= j: i=0 (start=8.0), j=2 (end=8.0) -> score=16.0
+        # Spans: 0='the'[0:3], 1='quick'[4:9], 2='brown'[10:15], 3='fox'[16:19]
+        # i=0,j=2 gives context[0:15] = "the quick brown"
         start_logits = [8.0, -5.0, 7.0, -5.0]
         end_logits = [-5.0, 6.0, 8.0, -5.0]
         result = extract_span(
@@ -77,15 +80,15 @@ class TestExtractSpan(unittest.TestCase):
         )
         self.assertIsNotNone(result)
         assert result is not None
-        self.assertEqual(result.answer, "quick brown")
-        self.assertEqual(result.start, 4)
-        self.assertEqual(result.end, 16)
+        self.assertEqual(result.answer, "the quick brown")
+        self.assertEqual(result.start, 0)
+        self.assertEqual(result.end, 15)
 
     def test_respects_max_answer_tokens(self) -> None:
         context = "alpha beta gamma delta"
         spans = _word_spans(context)
-        # A span across all four tokens scores highest, but the cap
-        # forces a shorter answer.
+        # Best span is i=0, j=3 (all four tokens) with score 18.0,
+        # but max_answer_tokens=2 caps to first 2 tokens.
         start_logits = [9.0, -9.0, -9.0, -9.0]
         end_logits = [-9.0, -9.0, -9.0, 9.0]
         result = extract_span(
@@ -97,7 +100,7 @@ class TestExtractSpan(unittest.TestCase):
         )
         self.assertIsNotNone(result)
         assert result is not None
-        self.assertEqual(result.answer, "alpha")
+        self.assertEqual(result.answer, "alpha beta")
 
     def test_empty_inputs_return_none(self) -> None:
         self.assertIsNone(extract_span([], [], [], "", max_answer_tokens=30))

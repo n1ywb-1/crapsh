@@ -3012,6 +3012,123 @@ def cmd_maybe(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_exask(node: Node, args: argparse.Namespace) -> int:
+    """Extractive ask: query a QA model for a span from context."""
+    if args.server:
+        # Server mode - start the exask server (blocks until interrupted)
+        import subprocess
+        import sys
+        import os
+        
+        env = os.environ.copy()
+        env["PATH"] = "/tmp/venv_exask/bin:" + env.get("PATH", "")
+        
+        try:
+            subprocess.run([
+                sys.executable, "/home/jeff/home-lan/crapsh/scripts/exask.py",
+                "serve",
+                "--host", args.host,
+                "--port", str(args.port),
+                "--model", args.model,
+            ], env=env, check=True)
+        except KeyboardInterrupt:
+            print("[exask] Server stopped.")
+            return 0
+        except subprocess.CalledProcessError as e:
+            print(f"[exask] Server failed: {e}", file=sys.stderr)
+            return 1
+        return 0
+    
+    # Query mode
+    question = args.question.strip()
+    if not question and getattr(args, "question_args", None):
+        question = " ".join(args.question_args).strip()
+    if not question:
+        print("[exask] --question is required in query mode (or pass question as positional args)", file=sys.stderr)
+        return 1
+    
+    # Read context
+    context = ""
+    if args.context_file:
+        try:
+            context = args.context_file.read_text(encoding="utf-8")
+        except Exception as e:
+            print(f"[exask] Failed to read context file: {e}", file=sys.stderr)
+            return 1
+    else:
+        # Use piped context (like other commands)
+        try:
+            context = read_piped_context(args)
+        except ValueError as exc:
+            print(f"[exask] {exc}", file=sys.stderr)
+            return 1
+    
+    if not context:
+        print("[exask] No context provided (need --context-file or piped context)", file=sys.stderr)
+        return 1
+    
+    # Query the server
+    import urllib.request
+    import json
+    
+    payload = {
+        "question": question,
+        "context": context,
+    }
+    
+    url = f"http://{args.host_for_query}:{args.port_for_query}/query"
+    data = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        print(f"[exask] Server returned HTTP {exc.code}: {detail}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        print(f"[exask] Request failed: {exc}", file=sys.stderr)
+        return 1
+    
+    if "error" in result:
+        print(f"[exask] Server error: {result['error']}", file=sys.stderr)
+        return 1
+    
+    answer = result.get("answer", "")
+    start = result.get("start", 0)
+    end = result.get("end", 0)
+    score = result.get("score", 0.0)
+    
+    if not answer:
+        print("[exask] No answer found", file=sys.stderr)
+        return 1
+    
+    if args.json:
+        import json
+        out = {"answer": answer, "start": start, "end": end}
+        if args.score or args.offsets:
+            out["score"] = score
+        print(json.dumps(out))
+    else:
+        if args.offsets:
+            print(f"{start}:{end}: {answer}")
+        else:
+            print(answer)
+        if args.score:
+            import sys
+            print(f"[exask] score: {score:.4f}", file=sys.stderr)
+    return 0
+
+
 RISK_CHOICES = (
     "read_only",
     "mutating",
@@ -4814,6 +4931,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_maybe.add_argument("--git-status", default="")
     p_maybe.add_argument("--history", default="")
     p_maybe.add_argument("--output-tail", default="")
+    p_exask = sub.add_parser("exask")
+    p_exask.add_argument("--question", default="")
+    p_exask.add_argument("question_args", nargs="*", help="Question as positional arguments (if --question not used)")
+    p_exask.add_argument("--context-file", type=pathlib.Path)
+    p_exask.add_argument("--server", action="store_true")
+    p_exask.add_argument("--host", default="127.0.0.1")
+    p_exask.add_argument("--port", type=int, default=8084)
+    p_exask.add_argument("--model", default="deepset/minilm-uncased-squad2")
+    p_exask.add_argument("--host-for-query", default="127.0.0.1")
+    p_exask.add_argument("--port-for-query", type=int, default=8084)
+    p_exask.add_argument("-o", "--offsets", action="store_true", help="Print START:END byte offsets alongside the answer")
+    p_exask.add_argument("-s", "--score", action="store_true", help="Print confidence score on stderr (or in JSON with -j)")
+    p_exask.add_argument("-j", "--json", action="store_true", help="Output JSON object with answer, score, and span")
     p_risk = sub.add_parser("risk")
     p_risk.add_argument("--cwd", default=".")
     p_risk.add_argument("--operation", default="")
@@ -4938,6 +5068,14 @@ def main(argv: list[str] | None = None) -> int:
             p = build_parser()
             p.error("maybe requires --question")
         return cmd_maybe(node, args)
+    if args.subcmd == "exask":
+        question = args.question.strip()
+        if not question and getattr(args, "question_args", None):
+            question = " ".join(args.question_args).strip()
+        if not args.server and not question:
+            p = build_parser()
+            p.error("exask requires --question in query mode (or pass question as positional args)")
+        return cmd_exask(node, args)
     if args.subcmd == "risk":
         if not args.operation.strip():
             p = build_parser()
