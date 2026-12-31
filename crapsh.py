@@ -3830,6 +3830,79 @@ def cmd_condense(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_embed(node: Node, args: argparse.Namespace) -> int:
+    """Convert text into dense numerical embedding vectors."""
+    import sys
+    import json
+    
+    # Read input text
+    texts = []
+    if args.files:
+        for f in args.files:
+            try:
+                content = f.read_text(encoding="utf-8", errors="replace")
+                if args.line:
+                    texts.extend([line for line in content.splitlines() if line.strip()])
+                else:
+                    texts.append(content)
+            except Exception as e:
+                print(f"[embed] Failed to read {f}: {e}", file=sys.stderr)
+                return 1
+    else:
+        content = sys.stdin.read()
+        if content:
+            if args.line:
+                texts.extend([line for line in content.splitlines() if line.strip()])
+            else:
+                texts.append(content)
+    
+    if not texts:
+        return 0
+    
+    model_name = args.model or "sentence-transformers/all-MiniLM-L6-v2"
+    
+    try:
+        import torch
+        from sentence_transformers import SentenceTransformer
+    except ImportError as e:
+        print(f"[embed] Required dependency not installed: {e}", file=sys.stderr)
+        print("[embed] Install with: pip install sentence-transformers torch", file=sys.stderr)
+        return 1
+    
+    try:
+        model = SentenceTransformer(model_name)
+    except Exception as e:
+        print(f"[embed] Failed to load model {model_name}: {e}", file=sys.stderr)
+        return 1
+    
+    # Generate embeddings
+    embeddings = model.encode(texts, convert_to_tensor=True, show_progress_bar=False)
+    
+    # L2 normalize if requested
+    if args.normalize:
+        import torch.nn.functional as F
+        embeddings = F.normalize(embeddings, p=2, dim=1)
+    
+    # Truncate dimensions if requested (Matryoshka)
+    if args.dims and args.dims < embeddings.shape[1]:
+        embeddings = embeddings[:, :args.dims]
+    
+    # Convert to numpy
+    embeddings = embeddings.cpu().numpy()
+    
+    if args.binary:
+        # Output raw float32 little-endian bytes
+        import sys
+        for emb in embeddings:
+            sys.stdout.buffer.write(emb.astype("<f4").tobytes())
+    else:
+        # Default: JSON float array per line
+        for emb in embeddings:
+            print(json.dumps(emb.tolist()))
+    
+    return 0
+
+
 RISK_CHOICES = (
     "read_only",
     "mutating",
@@ -5691,6 +5764,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_condense.add_argument("-b", "--bullets", action="store_true", help="Format output as Markdown bullet points")
     p_condense.add_argument("-M", "--max-tokens", type=int, help="Hard cap on output tokens")
     p_condense.add_argument("files", nargs="*", type=pathlib.Path, help="Files to summarize (default: stdin)")
+    p_embed = sub.add_parser("embed")
+    p_embed.add_argument("--model", default="sentence-transformers/all-MiniLM-L6-v2")
+    p_embed.add_argument("-l", "--line", action="store_true", help="Emit one embedding per input line")
+    p_embed.add_argument("-b", "--binary", action="store_true", help="Output raw little-endian float32 bytes")
+    p_embed.add_argument("-N", "--normalize", action="store_true", help="L2-normalize output vectors")
+    p_embed.add_argument("-d", "--dims", type=int, help="Truncate vector to NUM dimensions (Matryoshka models)")
+    p_embed.add_argument("files", nargs="*", type=pathlib.Path, help="Files to embed (default: stdin)")
     p_risk = sub.add_parser("risk")
     p_risk.add_argument("--cwd", default=".")
     p_risk.add_argument("--operation", default="")
@@ -5835,6 +5915,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_xlate(node, args)
     if args.subcmd == "condense":
         return cmd_condense(node, args)
+    if args.subcmd == "embed":
+        return cmd_embed(node, args)
     if args.subcmd == "risk":
         if not args.operation.strip():
             p = build_parser()
