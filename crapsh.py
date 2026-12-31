@@ -235,6 +235,100 @@ def cmd_models(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "Shell assistance",
+        (
+            ("ask", "Answer a shell/repository question"),
+            ("gen", "Generate source or a clarifying question"),
+            ("fill", "Fill in the blank in a snippet"),
+            ("maybe", "Yes/no decision from the System One model"),
+            ("fix", "Suggest a fix for a failed command"),
+            ("complete", "Complete the current ZLE buffer"),
+            ("summarize", "Summarize command output or a log"),
+        ),
+    ),
+    (
+        "Text and language",
+        (
+            ("tag", "Classify text (sentiment) per input or line"),
+            ("annotate", "Named-entity recognition over text"),
+            ("tqa", "Answer a question over a table"),
+            ("classify", "Zero-shot classification against labels"),
+            ("xlate", "Translate text to another language"),
+            ("condense", "Summarize long text"),
+            ("embed", "Emit sentence embeddings"),
+            ("sim", "Cosine similarity between texts or lines"),
+            ("rerank", "Rerank candidates against a query"),
+            ("query", "Extractive question answering over context"),
+        ),
+    ),
+    (
+        "Review and planning",
+        (
+            ("change-review", "Review staged/working/commit changes"),
+            ("qa", "Run local quality checks over files"),
+            ("plan", "Open the shell-plan editor"),
+            ("planedit", "Edit a plan from structured input"),
+            ("planline", "Translate one plan line into a command"),
+            ("risk", "Classify an operation's risk level"),
+            ("triage", "Classify request intent"),
+        ),
+    ),
+    (
+        "Environment and service",
+        (
+            ("context", "Show the live context-window gauge"),
+            ("warm", "Warm the configured chat model"),
+            ("models", "List verified local model profiles"),
+            ("memory", "Search and manage persistent memory"),
+            ("tui", "Open the interactive menu"),
+        ),
+    ),
+    (
+        "Autopilot",
+        (
+            ("autopilot-run", "Run one scripted autopilot turn"),
+            ("autopilot-next", "Plan the next autopilot step"),
+            ("autopilot-allow", "Manage the autopilot allowlist"),
+            ("autopilot-backup", "Back up a workspace before a turn"),
+            ("autopilot-report", "Report changes from an autopilot turn"),
+        ),
+    ),
+)
+
+
+def cmd_help(args: argparse.Namespace) -> int:
+    """List available commands, or show one command's detailed usage."""
+    parser = build_parser()
+    topic = getattr(args, "topic", "") or ""
+    if topic:
+        subparsers = next(
+            (
+                action
+                for action in parser._actions
+                if isinstance(action, argparse._SubParsersAction)
+            ),
+            None,
+        )
+        if subparsers is None or topic not in subparsers.choices:
+            print(f"crapsh help: unknown command: {topic}", file=sys.stderr)
+            return 2
+        subparsers.choices[topic].print_help()
+        return 0
+    print("usage: crapsh <command> [options]")
+    print()
+    print("Run 'crapsh help <command>' for detailed usage.")
+    print()
+    for group, commands in COMMAND_GROUPS:
+        print(f"{group}:")
+        width = max(len(name) for name, _ in commands)
+        for name, summary in commands:
+            print(f"  {name.ljust(width)}  {summary}")
+        print()
+    return 0
+
+
 def _auth_headers(api_key: str) -> dict[str, str]:
     """Return an Authorization: Bearer header when an API key is set."""
     if not api_key:
@@ -5904,6 +5998,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_autopilot_next.add_argument("--output-tail", default="")
     p_autopilot_next.add_argument("--step", type=int, default=0)
     p_autopilot_next.add_argument("--script-file", type=pathlib.Path)
+    p_help = sub.add_parser("help")
+    p_help.add_argument(
+        "topic",
+        nargs="?",
+        default="",
+        help="Command to show detailed usage for",
+    )
     p_models = sub.add_parser("models")
     p_models.add_argument(
         "--config-dir",
@@ -6137,6 +6238,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_autopilot_backup(args)
     if args.subcmd == "autopilot-report":
         return cmd_autopilot_report(args)
+    if args.subcmd == "help":
+        return cmd_help(args)
     try:
         node = load_config()
     except ValueError as error:
