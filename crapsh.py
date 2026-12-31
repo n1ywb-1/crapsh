@@ -3732,6 +3732,104 @@ def cmd_xlate(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_condense(node: Node, args: argparse.Namespace) -> int:
+    """Summarize long text from stdin or FILE into a shorter version."""
+    import sys
+    
+    # Read input text
+    texts = []
+    if args.files:
+        for f in args.files:
+            try:
+                content = f.read_text(encoding="utf-8", errors="replace")
+                texts.append(content)
+            except Exception as e:
+                print(f"[condense] Failed to read {f}: {e}", file=sys.stderr)
+                return 1
+    else:
+        content = sys.stdin.read()
+        if content:
+            texts.append(content)
+    
+    if not texts:
+        return 0
+    
+    # Join multiple files with double newline
+    full_text = "\n\n".join(texts)
+    
+    # Load summarization model (BART, LED, Pegasus, etc.)
+    model_name = args.model or "facebook/bart-large-cnn"
+    
+    try:
+        import torch
+        from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+    except ImportError as e:
+        print(f"[condense] Required dependency not installed: {e}", file=sys.stderr)
+        print("[condense] Install with: pip install transformers torch", file=sys.stderr)
+        return 1
+    
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_name)
+        model = AutoModelForSeq2SeqLM.from_pretrained(model_name)
+        model.eval()
+    except Exception as e:
+        print(f"[condense] Failed to load model {model_name}: {e}", file=sys.stderr)
+        return 1
+    
+    # Tokenize input
+    inputs = tokenizer(full_text, return_tensors="pt", truncation=False)
+    input_ids = inputs["input_ids"][0]
+    
+    # Determine target length
+    max_input_tokens = getattr(model.config, "max_position_embeddings", 1024)
+    
+    if args.max_tokens:
+        max_output_tokens = min(args.max_tokens, max_input_tokens // 2)
+    elif args.sentences:
+        # Estimate ~15-20 tokens per sentence
+        max_output_tokens = args.sentences * 20
+    elif args.ratio:
+        max_output_tokens = int(len(input_ids) * args.ratio)
+    else:
+        # Default: ~30% compression
+        max_output_tokens = int(len(input_ids) * 0.3)
+    
+    max_output_tokens = min(max_output_tokens, max_input_tokens // 2)
+    min_output_tokens = max(30, max_output_tokens // 4)
+    
+    # Truncate input if too long
+    if len(input_ids) > max_input_tokens:
+        input_ids = input_ids[:max_input_tokens]
+        inputs = {"input_ids": input_ids.unsqueeze(0), "attention_mask": torch.ones_like(input_ids).unsqueeze(0)}
+    
+    with torch.no_grad():
+        summary_ids = model.generate(
+            input_ids=inputs["input_ids"],
+            attention_mask=inputs["attention_mask"],
+            max_length=max_output_tokens,
+            min_length=min_output_tokens,
+            length_penalty=2.0,
+            num_beams=4,
+            early_stopping=True,
+        )
+    
+    summary = tokenizer.decode(summary_ids[0], skip_special_tokens=True)
+    
+    if args.bullets:
+        # Split into sentences and format as bullets
+        import re
+        sentences = re.split(r'(?<=[.!?])\s+', summary.strip())
+        sentences = [s.strip() for s in sentences if s.strip()]
+        if args.sentences and len(sentences) > args.sentences:
+            sentences = sentences[:args.sentences]
+        for s in sentences:
+            print(f"- {s}")
+    else:
+        print(summary)
+    
+    return 0
+
+
 RISK_CHOICES = (
     "read_only",
     "mutating",
@@ -5586,6 +5684,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_xlate.add_argument("-b", "--batch", type=int, default=1, help="Batch size for line-by-line streaming (default: 1)")
     p_xlate.add_argument("-j", "--json", action="store_true", help="Output JSON with translation and metadata")
     p_xlate.add_argument("-f", "--file", type=pathlib.Path, help="Input file (default: stdin)")
+    p_condense = sub.add_parser("condense")
+    p_condense.add_argument("--model", default="facebook/bart-large-cnn")
+    p_condense.add_argument("-n", "--sentences", type=int, help="Target number of sentences or bullet points")
+    p_condense.add_argument("-r", "--ratio", type=float, help="Target length ratio relative to input (0.0 - 1.0)")
+    p_condense.add_argument("-b", "--bullets", action="store_true", help="Format output as Markdown bullet points")
+    p_condense.add_argument("-M", "--max-tokens", type=int, help="Hard cap on output tokens")
+    p_condense.add_argument("files", nargs="*", type=pathlib.Path, help="Files to summarize (default: stdin)")
     p_risk = sub.add_parser("risk")
     p_risk.add_argument("--cwd", default=".")
     p_risk.add_argument("--operation", default="")
@@ -5728,6 +5833,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_classify(node, args)
     if args.subcmd == "xlate":
         return cmd_xlate(node, args)
+    if args.subcmd == "condense":
+        return cmd_condense(node, args)
     if args.subcmd == "risk":
         if not args.operation.strip():
             p = build_parser()
