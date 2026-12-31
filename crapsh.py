@@ -4727,6 +4727,76 @@ def cmd_sim(node: Node, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rerank(node: Node, args: argparse.Namespace) -> int:
+    """Reorder candidate passages from stdin by relevance to QUERY using a cross-encoder."""
+    import sys
+    import json
+    
+    try:
+        import torch
+        from sentence_transformers import CrossEncoder
+    except ImportError as e:
+        print(f"[rerank] Required dependency not installed: {e}", file=sys.stderr)
+        print("[rerank] Install with: pip install sentence-transformers torch", file=sys.stderr)
+        return 1
+    
+    model_name = args.model or "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    
+    try:
+        model = CrossEncoder(model_name)
+    except Exception as e:
+        print(f"[rerank] Failed to load model {model_name}: {e}", file=sys.stderr)
+        return 1
+    
+    query = args.query
+    
+    # Read candidates from stdin
+    candidates = []
+    for line in sys.stdin:
+        line = line.rstrip("\n\r")
+        if line:
+            candidates.append(line)
+    
+    if not candidates:
+        return 0
+    
+    # Read file contents if --files flag
+    if args.files:
+        file_contents = []
+        for path in candidates:
+            try:
+                content = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
+                file_contents.append(content)
+            except Exception as e:
+                print(f"[rerank] Failed to read {path}: {e}", file=sys.stderr)
+                return 1
+        candidates = file_contents
+    
+    # Score query-candidate pairs
+    pairs = [[query, cand] for cand in candidates]
+    scores = model.predict(pairs, show_progress_bar=False)
+    
+    # Sort by score descending
+    ranked = sorted(zip(scores, candidates), key=lambda x: x[0], reverse=True)
+    
+    # Apply top-k
+    if args.top_k:
+        ranked = ranked[:args.top_k]
+    
+    # Output
+    if args.json:
+        result = [{"score": float(score), "text": text} for score, text in ranked]
+        print(json.dumps(result, ensure_ascii=False))
+    elif args.scores:
+        for score, text in ranked:
+            print(f"{score:.6f}\t{text}")
+    else:
+        for score, text in ranked:
+            print(text)
+    
+    return 0
+
+
 def cmd_change_review(node: Node, args: argparse.Namespace) -> int:
     """Review one bounded staged/working diff or named file set."""
     stream_mode = bool(getattr(args, "stream", False))
@@ -5893,6 +5963,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim.add_argument("-d", "--delimiter", default="\t", help="Output delimiter between score and line (default: TAB)")
     p_sim.add_argument("text_a", nargs="?", help="First text to compare")
     p_sim.add_argument("text_b", nargs="?", help="Second text to compare (default: stdin)")
+    p_rerank = sub.add_parser("rerank")
+    p_rerank.add_argument("--model", default="cross-encoder/ms-marco-MiniLM-L-6-v2")
+    p_rerank.add_argument("-k", "--top-k", type=int, help="Only output the top NUM ranked results")
+    p_rerank.add_argument("-f", "--files", action="store_true", help="Treat stdin lines as file paths and read their contents")
+    p_rerank.add_argument("-s", "--scores", action="store_true", help="Prefix each output line with its relevance score")
+    p_rerank.add_argument("-j", "--json", action="store_true", help="Output JSON array of {score, text} objects")
+    p_rerank.add_argument("query", help="Query text to rank against")
     p_maybe = sub.add_parser("maybe")
     p_maybe.add_argument("--cwd", default=".")
     p_maybe.add_argument("--question", default="")
@@ -6092,6 +6169,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_fill(node, args)
     if args.subcmd == "sim":
         return cmd_sim(node, args)
+    if args.subcmd == "rerank":
+        return cmd_rerank(node, args)
     if args.subcmd == "maybe":
         if not args.question.strip():
             p = build_parser()
